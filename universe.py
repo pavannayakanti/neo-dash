@@ -20,6 +20,7 @@ class Instrument:
     fut_token: str = ""
     fut_symbol: str = ""      # e.g. Kotak futures trading symbol (needed for orders)
     lot_size: Optional[int] = None
+    cash_segment: str = "nse_cm"
     # previous trading day (filled from data/prevday.csv, see tools/prep_prevday.py)
     prev_close: Optional[float] = None
     prev_high: Optional[float] = None

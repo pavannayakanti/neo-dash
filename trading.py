@@ -7,8 +7,10 @@ The browser can't skip the preview: confirm only accepts a ticket id the server 
 """
 import json
 import os
-from datetime import timedelta
+import tempfile
+from datetime import datetime, timedelta, timezone
 import time
+import threading
 import uuid
 from pathlib import Path
 from typing import Callable, Optional
@@ -16,6 +18,7 @@ from typing import Callable, Optional
 import clock
 from analytics import MarketState
 from charges import ChargeModel
+from live_risk import LiveRiskUnavailable, LiveAccountSnapshot, build_live_snapshot
 from universe import Instrument
 
 TICK = 0.05          # every NSE tick size is a divisor of 0.05, so this is always valid
@@ -41,6 +44,8 @@ class Limits:
         self.price_band_pct = _env("PRICE_BAND_PCT", 1.0)                  # limit must be within ±x% of LTP
         self.min_gap_sec = _env("MIN_SECONDS_BETWEEN_ORDERS", 2.0)
         self.squareoff_time = os.getenv("SQUAREOFF_TIME", "15:15")            # set to YOUR broker's MIS cut-off
+        self.live_enabled = os.getenv("LIVE_TRADING_ENABLED", "0") == "1"
+        self.live_max_exposure = _env("LIVE_MAX_CASH_EXPOSURE", 1000.0)
 
     def public(self):
         return {k: v for k, v in vars(self).items()}
@@ -55,11 +60,102 @@ class OrderDesk:
         self.costs = ChargeModel()
         self.client_provider = client_provider
         self.tickets: dict[str, dict] = {}
+        self.safety_state_path = Path(base) / "data" / "live_safety.json"
         self.killed = False
+        self.kill_state_error = False
+        self._load_kill_state()
+        self._live_order_lock = threading.RLock()
+        self.live_account: LiveAccountSnapshot | None = None
+        self.live_sync_error: str | None = None
         self.last_sent = 0.0
         self.log_path = base / "data" / f"orders_{self.lim.mode}.jsonl"
         self.orders: list[dict] = self._load_orders()
         self._month_realised = 0.0
+
+    def _load_kill_state(self):
+        if not self.safety_state_path.exists():
+            return
+        try:
+            saved = json.loads(self.safety_state_path.read_text())
+            self.killed = bool(saved["killed"])
+        except (OSError, ValueError, KeyError, TypeError):
+            self.killed = True
+            self.kill_state_error = True
+
+    def set_killed(self, killed: bool):
+        with self._live_order_lock:
+            self.killed = bool(killed)
+            self.tickets.clear()
+            self.safety_state_path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(prefix=".live-safety-", dir=self.safety_state_path.parent)
+            try:
+                with os.fdopen(fd, "w") as stream:
+                    json.dump({"killed": self.killed}, stream)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(tmp, self.safety_state_path)
+                self.kill_state_error = False
+            except OSError:
+                self.killed = True
+                self.kill_state_error = True
+                raise
+            finally:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+
+    def _live_price(self, symbol, segment):
+        stock = self.state.stocks.get(symbol)
+        if not stock:
+            return None
+        if segment != "cash":
+            return None
+        if (not stock.price_fresh or stock.last_quote_monotonic is None
+                or time.monotonic() - stock.last_quote_monotonic > 60):
+            return None
+        return stock.ltp
+
+    def _refresh_live_account(self):
+        if not self.client_provider:
+            raise LiveRiskUnavailable("Kotak account reader is not configured")
+        try:
+            client = self.client_provider()
+            snapshot = build_live_snapshot(client.positions(), client.holdings(),
+                                           client.order_report(), list(self.by_sym.values()),
+                                           self._live_price)
+        except LiveRiskUnavailable:
+            raise
+        except Exception as exc:
+            raise LiveRiskUnavailable(f"Kotak account sync failed ({type(exc).__name__})") from None
+        self.live_account = snapshot
+        self.live_sync_error = None
+        return snapshot
+
+    def live_safety_summary(self):
+        snapshot = self.live_account
+        fresh = self._live_snapshot_is_fresh(snapshot)
+        return {
+            "enabled": self.lim.live_enabled,
+            "cap": self.lim.live_max_exposure,
+            "synced": fresh,
+            "exposure": snapshot.exposure + snapshot.pending_buy_value if snapshot else None,
+            "remaining": max(0.0, self.lim.live_max_exposure -
+                             (snapshot.exposure + snapshot.pending_buy_value)) if snapshot else None,
+            "as_of": snapshot.as_of if snapshot else None,
+            "sync_error": self.live_sync_error,
+            "kill_state_error": self.kill_state_error,
+        }
+
+    @staticmethod
+    def _live_snapshot_is_fresh(snapshot):
+        if snapshot is None:
+            return False
+        try:
+            as_of = datetime.fromisoformat(snapshot.as_of)
+            if as_of.tzinfo is None:
+                as_of = as_of.replace(tzinfo=timezone.utc)
+            return (datetime.now(timezone.utc) - as_of.astimezone(timezone.utc)).total_seconds() <= 30
+        except (TypeError, ValueError):
+            return False
 
     # ---------------------------------------------------------------- helpers
     def _load_orders(self) -> list[dict]:
@@ -121,19 +217,37 @@ class OrderDesk:
         side = req.get("side")
         product = str(req.get("product", "")).upper()
         ins = self.by_sym.get(sym)
+        try:
+            qty_in = int(req.get("qty", 0))
+        except (TypeError, ValueError):
+            qty_in = 0
 
-        if self.killed:
+        if self.killed and (self.lim.mode != "live" or side == "B"):
             errors.append("Kill switch is ON -- trading halted")
+        live_reduce_only = False
+        if self.lim.mode == "live":
+            if self.kill_state_error:
+                errors.append("Kill-switch state could not be verified; live orders are blocked")
+            if not self.lim.live_enabled:
+                errors.append("Live orders are disabled by LIVE_TRADING_ENABLED")
+            if seg == "fut":
+                errors.append("Live futures are blocked until margin exposure is integrated")
+            if not self._live_snapshot_is_fresh(self.live_account):
+                errors.append(self.live_sync_error or "Fresh Kotak account sync is required before live orders")
+            elif side == "S":
+                position_key = (sym, seg, product)
+                available = max(0, self.live_account.positions.get(position_key, 0)
+                                - self.live_account.pending_sells.get(position_key, 0))
+                if qty_in > available:
+                    errors.append(f"Sell is reduce-only: {qty_in} requested, {available} verified shares available")
+                else:
+                    live_reduce_only = qty_in > 0
         if not ins:
             errors.append(f"Unknown symbol {sym}")
         if seg not in ("cash", "fut"):
             errors.append("segment must be cash or fut")
         if side not in ("B", "S"):
             errors.append("side must be B or S")
-        try:
-            qty_in = int(req.get("qty", 0))
-        except (TypeError, ValueError):
-            qty_in = 0
         if qty_in < 1:
             errors.append("Quantity must be at least 1")
         try:
@@ -151,7 +265,7 @@ class OrderDesk:
             if product not in ("CNC", "MIS"):
                 errors.append("Stock product must be CNC (delivery) or MIS (intraday)")
             qcap = self.lim.max_qty_cash_swing if swing else self.lim.max_qty_cash
-            if qty_in > qcap:
+            if qty_in > qcap and not live_reduce_only:
                 errors.append(f"Qty {qty_in} > cap {qcap} shares{' (swing)' if swing else ''}")
             tsym = f"{sym}-EQ"
         elif ins and seg == "fut":
@@ -170,12 +284,28 @@ class OrderDesk:
 
         value = round(price * units, 2)
         cap = self.lim.max_value_fo if seg == "fut" else (self.lim.max_value_swing if swing else self.lim.max_value_cash)
-        if price > 0 and value > cap:
+        if self.lim.mode == "live" and side == "B" and seg == "cash":
+            cap = min(cap, self.lim.live_max_exposure)
+        if price > 0 and value > cap and not live_reduce_only:
             errors.append(f"Order value ₹{value:,.0f} > cap ₹{cap:,.0f}")
+        if self.lim.mode == "live" and side == "B" and self.live_account is not None:
+            current_exposure = self.live_account.exposure + self.live_account.pending_buy_value
+            fee_kind = "intraday" if product == "MIS" else "delivery"
+            entry_fee = self.costs.leg("cash", product, "B", value, fee_kind)["total"] if seg == "cash" else 0
+            if current_exposure + value + entry_fee > self.lim.live_max_exposure:
+                errors.append(
+                    f"Account exposure cap ₹{self.lim.live_max_exposure:,.0f} would be exceeded "
+                    f"(current ₹{current_exposure:,.0f}, new order ₹{value + entry_fee:,.0f})"
+                )
 
         ltp = self._ltp(sym, seg) if ins else None
         if ltp is None:
             errors.append("No live price yet for this instrument")
+        elif (self.lim.mode == "live" and seg == "cash"
+              and (not self.state.stocks[sym].price_fresh
+                   or self.state.stocks[sym].last_quote_monotonic is None
+                   or time.monotonic() - self.state.stocks[sym].last_quote_monotonic > 60)):
+            errors.append("Live price is stale; orders are blocked")
         elif price > 0:
             dev = (price - ltp) / ltp * 100
             if abs(dev) > self.lim.price_band_pct:
@@ -188,14 +318,18 @@ class OrderDesk:
             if ms["blocked"]:
                 errors.append(f"Monthly loss limit reached (₹{-ms['pnl']:,.0f} of ₹{ms['limit']:,.0f}) — "
                               "no new buys until next month; exits are still allowed")
-        if self.orders_today() >= self.lim.max_orders_day:
+        if self.orders_today() >= self.lim.max_orders_day and not live_reduce_only:
             errors.append(f"Daily order cap reached ({self.lim.max_orders_day})")
 
         now = clock.now()
         mins = now.hour * 60 + now.minute
-        if not (9 * 60 + 15 <= mins < 15 * 60 + 30) or now.weekday() >= 5:
-            warns.append("Market closed — paper orders queue for the next session; "
-                         "a live order would be rejected (place it at 09:15, or as AMO if Kotak's API allows)")
+        market_open = (9 * 60 + 15 <= mins < 15 * 60 + 30) and now.weekday() < 5
+        if not market_open:
+            if self.lim.mode == "live":
+                errors.append("Live orders are blocked while the market is closed")
+            else:
+                warns.append("Market closed — paper orders queue for the next session; "
+                             "a live order would be rejected (place it at 09:15, or as AMO if Kotak's API allows)")
         if self.lim.mode == "live" and not os.getenv("ORDER_API_TOKEN"):
             errors.append("Live mode requires ORDER_API_TOKEN to be set")
 
@@ -261,38 +395,51 @@ class OrderDesk:
         return self._build(req)
 
     def preview(self, req: dict) -> dict:
-        b = self._build(req)
-        ticket = None
-        if not b["errors"]:
-            ticket = uuid.uuid4().hex[:12]
-            self.tickets[ticket] = {"req": req, "exp": time.time() + TICKET_TTL}
-        # purge expired tickets
-        for k in [k for k, v in self.tickets.items() if v["exp"] < time.time()]:
-            self.tickets.pop(k, None)
-        return {"ok": not b["errors"], "ticket": ticket, "ttl": TICKET_TTL, "mode": self.lim.mode, **b}
+        with self._live_order_lock:
+            if self.lim.mode == "live" and self.lim.live_enabled:
+                try:
+                    self._refresh_live_account()
+                except LiveRiskUnavailable as exc:
+                    self.live_account = None
+                    self.live_sync_error = str(exc)
+            b = self._build(req)
+            ticket = None
+            if not b["errors"]:
+                ticket = uuid.uuid4().hex[:12]
+                self.tickets[ticket] = {"req": req, "exp": time.time() + TICKET_TTL}
+            for k in [k for k, v in self.tickets.items() if v["exp"] < time.time()]:
+                self.tickets.pop(k, None)
+            return {"ok": not b["errors"], "ticket": ticket, "ttl": TICKET_TTL, "mode": self.lim.mode, **b}
 
     def confirm(self, ticket: str) -> dict:
-        t = self.tickets.pop(ticket, None)
-        if not t or t["exp"] < time.time():
-            return {"ok": False, "errors": ["Ticket missing or expired -- preview again"]}
-        b = self._build(t["req"])  # re-check against the latest price & counters
-        if time.time() - self.last_sent < self.lim.min_gap_sec:
-            b["errors"].append("Too fast -- wait a moment between orders")
-        if b["errors"]:
-            return {"ok": False, **b}
+        with self._live_order_lock:
+            t = self.tickets.pop(ticket, None)
+            if not t or t["exp"] < time.time():
+                return {"ok": False, "errors": ["Ticket missing or expired -- preview again"]}
+            if self.lim.mode == "live" and self.lim.live_enabled:
+                try:
+                    self._refresh_live_account()
+                except LiveRiskUnavailable as exc:
+                    self.live_account = None
+                    self.live_sync_error = str(exc)
+            b = self._build(t["req"])
+            if time.time() - self.last_sent < self.lim.min_gap_sec:
+                b["errors"].append("Too fast -- wait a moment between orders")
+            if b["errors"]:
+                return {"ok": False, **b}
 
-        plan = self._clean_plan(t["req"].get("plan"))
-        o = {**b["order"], "id": uuid.uuid4().hex[:10], "mode": self.lim.mode, "plan": plan,
-             "strategy": "swing" if t["req"].get("strategy") == "swing" else "intraday",
-             "date": self._session_date(), "time": clock.now().strftime("%H:%M:%S")}
-        self.last_sent = time.time()
-        if self.lim.mode == "live":
-            o.update(self._send_live(o))
-        else:
-            o.update(self._paper(o))
-        self.orders.append(o)
-        self._log(o)
-        return {"ok": o["status"] not in ("REJECTED", "ERROR"), "order": o}
+            plan = self._clean_plan(t["req"].get("plan"))
+            o = {**b["order"], "id": uuid.uuid4().hex[:10], "mode": self.lim.mode, "plan": plan,
+                 "strategy": "swing" if t["req"].get("strategy") == "swing" else "intraday",
+                 "date": self._session_date(), "time": clock.now().strftime("%H:%M:%S")}
+            self.last_sent = time.time()
+            if self.lim.mode == "live":
+                o.update(self._send_live(o))
+            else:
+                o.update(self._paper(o))
+            self.orders.append(o)
+            self._log(o)
+            return {"ok": o["status"] not in ("REJECTED", "ERROR"), "order": o}
 
     def _session_date(self) -> str:
         """Trading date an order belongs to: today during/before the session, else the next weekday."""
@@ -356,10 +503,13 @@ class OrderDesk:
                 validity="DAY", trading_symbol=o["trading_symbol"], transaction_type=o["side"],
             )
         except Exception as e:  # never auto-retry an order: risk of duplicates
-            return {"status": "ERROR", "broker": repr(e)[:300]}
+            return {"status": "ERROR", "broker": type(e).__name__}
         bad = isinstance(resp, dict) and (
-            str(resp.get("stat", "")).lower() == "not_ok" or "error" in {k.lower() for k in resp})
-        return {"status": "REJECTED" if bad else "SENT", "broker": resp}
+            str(resp.get("stat", "")).lower() in {"not_ok", "error"}
+            or any(k.lower() in {"error", "error message"} and v for k, v in resp.items())
+        )
+        return {"status": "REJECTED" if bad else "SENT",
+                "broker": "rejected" if bad else "response received"}
 
     # ---------------------------------------------------------------- paper
     def _paper(self, o: dict) -> dict:
@@ -545,6 +695,7 @@ class OrderDesk:
             "mode": self.lim.mode, "killed": self.killed, "orders_today": self.orders_today(),
             "squareoff_time": self.lim.squareoff_time, "minutes_to_squareoff": self.minutes_to_squareoff(),
             "limits": self.lim.public(),
+            "live_safety": self.live_safety_summary(),
             "orders": sorted(self._todays(), key=lambda o: o["time"], reverse=True)[:15],
             "positions": pos,
             "pnl": round(sum(p["unrealised"] + p["realised"] for p in pos), 2),

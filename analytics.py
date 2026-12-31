@@ -39,6 +39,29 @@ def pivots(h: Optional[float], l: Optional[float], c: Optional[float]) -> Option
     return {"s2": p - (h - l), "s1": 2 * p - h, "p": p, "r1": 2 * p - l, "r2": p + (h - l)}
 
 
+def order_block_zones(prices: list[float]) -> dict:
+    """Find recent swing-base zones followed by a 0.3% impulse; these are price-action proxies."""
+    samples = prices[-120:]
+    zones = {"demand": None, "supply": None}
+    if len(samples) < 12:
+        return zones
+
+    demand = supply = None
+    for i in range(2, len(samples) - 5):
+        base = samples[i - 1:i + 2]
+        local = samples[i - 2:i + 3]
+        after = samples[i + 1:i + 6]
+        low, high = min(base), max(base)
+        if high - low > samples[i] * 0.004:
+            continue
+        if samples[i] == min(local) and max(after) >= samples[i] * 1.003 and samples[-1] > low:
+            demand = {"low": round(low, 2), "high": round(high, 2)}
+        if samples[i] == max(local) and min(after) <= samples[i] * 0.997 and samples[-1] < high:
+            supply = {"low": round(low, 2), "high": round(high, 2)}
+    zones["demand"], zones["supply"] = demand, supply
+    return zones
+
+
 def session_fraction(now: Optional[datetime] = None) -> float:
     """Fraction of the NSE cash session (09:15-15:30 IST) elapsed; 1.0 outside market hours."""
     now = now or clock.now()
@@ -94,9 +117,16 @@ class StockState:
         self.day_high: Optional[float] = None
         self.day_low: Optional[float] = None
         self.atp: Optional[float] = None       # exchange VWAP, if the feed sends it
+        self.bid: Optional[float] = None
+        self.ask: Optional[float] = None
+        self.last_trade_time: Optional[str] = None
+        self.price_fresh = False
+        self.last_quote_monotonic = None
         self._pv = 0.0                          # fallback VWAP accumulators
         self._v = 0.0
         self._last_vol: Optional[float] = None
+        self._volume_seq = 0
+        self._volume_deltas: deque = deque()
         self.or_high: Optional[float] = None   # opening range (first ORB_MINUTES of the session)
         self.or_low: Optional[float] = None
         self.or_end = 9 * 60 + 15 + int(os.getenv("ORB_MINUTES", "15"))
@@ -106,6 +136,11 @@ class StockState:
         if t.get("ltp") is None:
             return
         self.ltp = t["ltp"]
+        self.bid = t.get("bid") or self.bid
+        self.ask = t.get("ask") or self.ask
+        self.last_trade_time = t.get("last_trade_time") or self.last_trade_time
+        self.price_fresh = bool(t.get("fresh", not t.get("seed")))
+        self.last_quote_monotonic = time.monotonic()
         if self.ref_close is None:
             self.ref_close = t.get("prev_close") or self.ltp
         ltp = self.ltp
@@ -123,6 +158,8 @@ class StockState:
                 dv = t["volume"] - self._last_vol
                 self._pv += dv * ltp
                 self._v += dv
+                self._volume_seq += 1
+                self._volume_deltas.append((time.monotonic(), dv))
             self._last_vol = t["volume"]
             self.volume = t["volume"]
         now = time.time()
@@ -162,13 +199,29 @@ class StockState:
             above = [x for x in levels if x > self.ltp]
             support = below[-1] if below else None
             resistance = above[0] if above else None
+        buy_side_levels = [(self.day_high, "Day high"), (self.or_high, "OR high")]
+        sell_side_levels = [(self.day_low, "Day low"), (self.or_low, "OR low")]
+        if pv:
+            buy_side_levels.extend(((pv["r1"], "R1"), (pv["r2"], "R2")))
+            sell_side_levels.extend(((pv["s1"], "S1"), (pv["s2"], "S2")))
+        buy_side = [(price, name) for price, name in buy_side_levels if price is not None and price > self.ltp]
+        sell_side = [(price, name) for price, name in sell_side_levels if price is not None and price < self.ltp]
+        cutoff = time.monotonic() - 5
+        while self._volume_deltas and self._volume_deltas[0][0] < cutoff:
+            self._volume_deltas.popleft()
         return {
             "symbol": self.ins.symbol, "sector": self.ins.sector,
             "ltp": round(self.ltp, 2), "chg": round(chg, 2), "pct": round(pct, 2),
+            "bid": self.bid, "ask": self.ask,
+            "fresh": self.price_fresh and self.last_quote_monotonic is not None
+                     and time.monotonic() - self.last_quote_monotonic <= 60,
+            "last_trade_time": self.last_trade_time,
             "fut_ltp": None if self.fut_ltp is None else round(self.fut_ltp, 2),
             "lot_size": self.ins.lot_size,
             "oi_pct": None if oi_pct is None else round(oi_pct, 2),
             "buildup": bu, "score": score(pct, oi_pct, vol_ratio, bu, vs_vwap),
+            "volume_seq": self._volume_seq,
+            "volume_flow": round(sum(delta for _, delta in self._volume_deltas), 2),
             "signal": stock_signal(self.ltp, self.day_high, self.day_low, vwap, pct),
             "day_high": None if self.day_high is None else round(self.day_high, 2),
             "day_low": None if self.day_low is None else round(self.day_low, 2),
@@ -183,6 +236,11 @@ class StockState:
             "pivots": {k: round(v, 2) for k, v in pv.items()} if pv else None,
             "support": None if support is None else round(support, 2),
             "resistance": None if resistance is None else round(resistance, 2),
+            "order_blocks": order_block_zones(list(self.spark)),
+            "liquidity": {
+                "buy_side": {"price": round(min(buy_side)[0], 2), "label": min(buy_side)[1]} if buy_side else None,
+                "sell_side": {"price": round(max(sell_side)[0], 2), "label": max(sell_side)[1]} if sell_side else None,
+            },
             "spark": [round(x, 2) for x in list(self.spark)[::2]],  # downsample for the wire
         }
 

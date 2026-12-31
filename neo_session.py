@@ -6,7 +6,10 @@ that same IP -- so the feed and the orders must run on the same machine/egress I
 import os
 import threading
 
+import clock
+
 _client = None
+_login_date = None
 _lock = threading.Lock()
 
 
@@ -14,20 +17,18 @@ def _check_auth_response(step: str, response: dict) -> None:
     error = response.get("error") or response.get("Error") or response.get("Error Message")
     if not error:
         return
-    if isinstance(error, list):
-        error = "; ".join(
-            str(item.get("message", item)) if isinstance(item, dict) else str(item)
-            for item in error
-        )
-    raise RuntimeError(f"Kotak {step} failed: {error}")
+    raise RuntimeError(f"Kotak {step} failed; check the broker app and login configuration")
 
 
 def get_client(force_login: bool = False):
     """Return a logged-in NeoAPI client (login is synchronous; call via asyncio.to_thread)."""
-    global _client
+    global _client, _login_date
     with _lock:
-        if _client is None or force_login:
-            _client = None
+        today = clock.now().date()
+        login_needed = _client is None or force_login or _login_date != today
+        if login_needed:
+            if not os.getenv("NEO_TOTP_SECRET"):
+                raise RuntimeError("Kotak login needed; set NEO_TOTP_SECRET or log in through the broker app")
             import pyotp
             from neo_api_client import NeoAPI
 
@@ -46,4 +47,5 @@ def get_client(force_login: bool = False):
             if not c.configuration.edit_token or not c.configuration.edit_sid:
                 raise RuntimeError("Kotak TOTP validation did not provide a trade token and session ID")
             _client = c
+            _login_date = today
         return _client

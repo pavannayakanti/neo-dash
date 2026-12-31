@@ -2,6 +2,8 @@
 
 A live dashboard that shows Nifty-50 stocks flowing from a breadth bar into gainer and loser tiles.
 Each stock is tagged with its F&O build-up type, a conviction score and its pivot support/resistance.
+Hover over a stock summary card in the right-hand panel for a compact, live-updating preview of its intraday structure. The main flow chart does not open hover previews. The stock order drawer's **PRICE STRUCTURE** button opens the full map for touch and click users. Swing-derived demand/supply zones and nearby liquidity levels are price-action proxies, not exchange-reported order blocks or live bid/ask depth; the current feed does not provide Level 2 data.
+The main chart also animates pulses for the most active symbols when cumulative traded volume increases; pulse color follows the stock's daily move. This is traded-volume activity, not bid/ask depth or buyer/seller aggression.
 
 ```
 Kotak Neo SFeed websocket ──► feed.py ──► analytics.py (MarketState) ──► app.py ──ws──► static/index.html (D3)
@@ -40,10 +42,14 @@ Open http://127.0.0.1:8000 in your browser. Keep the server running in the termi
 **Instrument tokens** (redo after every monthly expiry)
 ```bash
 pip install kotakneoapi
-# Save the nse_cm and nse_fo scrip-master CSVs. Use the SDK's scrip-master function,
-# documented at github.com/Kotak-Neo/kotak-neo-python under docs/functions.
-python tools/fill_tokens.py --cm nse_cm.csv --fo nse_fo.csv
+# Downloads Kotak's instrument lists itself, using NEO_CONSUMER_KEY from .env.
+python tools/fill_tokens.py
 ```
+
+**Checks before every paper buy** (`buy_checks.py`)
+A stock is skipped if results are due, if it is on NSE's surveillance lists, or if it trades too thinly.
+Results dates and surveillance lists come from NSE's public pages every 6 hours, live mode only. If NSE
+refuses or changes the format, the Paper trades tab shows that check as Off. Settings are in `.env.example`.
 
 **Previous-day data** (every morning before 09:15)
 Download yesterday's CM and F&O **UDiFF** bhavcopies from nseindia.com → All Reports, then run:
@@ -215,7 +221,7 @@ Click any tile or card to open the order panel.
 | Price band | Limit price within ±1% of LTP (fat-finger guard) |
 | Daily cap | 20 orders |
 | Spacing | At least 2 s between orders. Kotak allows 10 orders/s; this is far below that |
-| Kill switch | The header button halts all new orders instantly |
+| Kill switch | Persisted across restarts. In paper mode it halts all orders; in live mode it blocks new risk but may allow verified reduce-only sells. It does not cancel broker orders |
 | Retries | Never automatic. A failed live order is reported, not resent (avoids duplicates) |
 
 **Audit log.** Every order is recorded in `data/orders_<mode>.jsonl`.
@@ -225,19 +231,34 @@ Click any tile or card to open the order panel.
 - Any other order rests until the price crosses it.
 - Positions and P&L show in the panel and the header.
 
-Run in paper mode for a few weeks first.
+Run in paper mode first. Start the server from the project root with the project's
+virtual environment: `source .venv/bin/activate && uvicorn app:app --host 127.0.0.1 --port 8000`.
+If the venv is active already, use `uvicorn app:app --host 127.0.0.1 --port 8000`
+or `.venv/bin/uvicorn ...` (not `venv/bin/uvicorn`).
 
-### Going live (`TRADING_MODE=live`)
-1. **Static IP is mandatory.** Since 1 Apr 2026, Kotak accepts order calls only from a whitelisted static IP, and the session must be created from that same IP. Whitelist your IP in the Neo app (More → Trade API → Add IP). Run this app on that machine or VPS; check the IP with `curl https://api.ipify.org`.
-2. **Set the safeguards.** Set `ORDER_API_TOKEN` to a long random string. Keep uvicorn on `127.0.0.1`, which is its default. To reach it remotely, use an SSH tunnel; never expose it publicly.
-3. **Feed must be live.** Live trading requires `FEED_MODE=kotak`. The app refuses to start otherwise.
-4. **First live test: 1 share at a limit far from the market.** Confirm it appears in the Neo app, then cancel it there. Live orders can't be cancelled from this panel yet, so use the Neo app for that.
-5. **Futures quantity check.** The order sends `quantity = lots × lot_size`. Do one 1-lot test and confirm Kotak reads that as units, not lots, before relying on it.
+### Live order safeguards (disabled by default)
 
-**Not built yet:**
-- Stop-loss orders.
-- A daily max-loss lockout based on live P&L.
-- Cancelling or modifying live orders from the panel.
+`TRADING_MODE=live` alone cannot send an order. `LIVE_TRADING_ENABLED=0` is an
+independent hard gate and must remain off until Kotak's read-only positions,
+holdings, order-report, and quote response shapes have been verified against a
+real account. The live preview/confirm path refreshes those read-only reports,
+reconciles holdings, reserves pending buys, and blocks unknown instruments,
+stale/missing prices, malformed responses, unsupported futures, unverified
+sell quantities, closed-market orders, or a proposed cash exposure above
+`LIVE_MAX_CASH_EXPOSURE` (default ₹1,000). Confirmation repeats the account
+sync and all checks. This is a risk gate, not a guarantee: gaps, slippage,
+broker behavior, or a delayed order report can still cause losses.
+
+Do not set the opt-in flag as a test. No live Kotak account response was
+available to verify this parser, and this implementation does not add live
+stop-loss protection, account-wide daily/monthly loss lockouts, or broker
+order cancellation/modification. Use Kotak's own app to monitor/cancel any
+broker order. A persisted kill switch blocks new live risk; only a sell no
+larger than the broker-confirmed, unreserved holding can pass it. Turning the
+switch on does not cancel pending broker orders.
+
+Keep the server bound to `127.0.0.1`; for remote access use an SSH tunnel,
+never a public bind. Keep `ORDER_API_TOKEN` set for live mode.
 
 ## Net P&L: "if I sell now, what do I keep?"
 
@@ -247,7 +268,7 @@ When you open a stock you already hold, the panel switches to **SELL** with your
 
 **Positions.** Each position shows gross P&L and **net if you exit now**. The header shows total net P&L.
 
-**Live mode:** live positions aren't read from Kotak yet. Type your average buy price into *Your avg price* and the same net calculation runs.
+**Live P&L display:** manual average price is still used for the existing order-panel estimate. The new read-only live-risk gate separately syncs account positions, holdings, and pending orders before any live order; these paths have not yet been validated against a live Kotak response.
 
 ### What's in the charges (`charges.py`)
 
@@ -289,7 +310,41 @@ STT and exchange fees change with Budgets and circulars, so re-check the rates o
 - **Support / Resistance** are the nearest classic floor pivots (S2, S1, P, R1, R2) below and above LTP, calculated from the previous day's high, low and close.
 
 ## Next steps
-- Add Nifty, BankNifty and option-chain PCR / max-pain using the SDK's option-chain function.
+- Add option-chain PCR / max-pain using the SDK's option-chain function.
 - For 200+ instruments, move the tile layer from SVG to Canvas so it stays smooth.
 - Run it on a small VM with systemd and restart it daily at 09:00. Each restart logs in again, which is what keeps the daily session working.
 - Data from Kotak is licensed for your own use. Redistributing it, for example on a public site, needs an NSE data licence.
+
+## Paper Desk and Scanner
+
+Paper Desk uses the existing Kotak session and websocket; it has its own account file at
+`data/paper_desk.json` and does not send broker orders. Scanner is watch/alert only. Both
+are disabled from broker order routes, and Paper Desk rules are protected by a test that
+checks the service code for `place_order`, `modify_order`, and `cancel_order` calls.
+
+Copy the `PAPER_*` and `SCANNER_*` settings from `.env.example` into `.env` to tune
+capital, sizing, stops/targets, charges, holiday dates, optional markets, and formation
+tolerances. Paper Desk charges are isolated from the existing order desk's configured DP
+fee. Scanner's Nifty 50 and Bank Nifty index feeds require their Kotak cash instrument
+tokens in `SCANNER_NIFTY50_TOKEN` and `SCANNER_BANKNIFTY_TOKEN`; absent tokens are shown as
+warnings. Optional MCX futures resolve the nearest unexpired contract for
+`SCANNER_MCX_SYMBOL` on each session reconnect. Phone alerts are off unless both
+`NTFY_ENABLED=1` and `NTFY_TOPIC` are set.
+
+Run locally with the app's virtual environment:
+
+```sh
+.venv/bin/uvicorn app:app --host 127.0.0.1 --port 8000
+```
+
+For Linux, install `deploy/neo-dash.service` after adjusting `/opt/neo-dash`, creating
+the `neo-dash` service user, and placing the environment file at
+`/etc/neo-dash/neo-dash.env` (readable only by root and the service). Then run
+`systemctl daemon-reload && systemctl enable --now neo-dash`. The service restarts after
+crashes/reboots. Its JSON account, level, and alert state lives under `data/`; keep that
+directory writable and backed up. A configured TOTP secret is used to renew the shared
+Kotak session once per trading date; without it the dashboard reports that login is needed.
+
+The web server binds only to localhost. To reach a VM safely, use an SSH tunnel:
+`ssh -L 8000:127.0.0.1:8000 user@your-vm`, then open `http://127.0.0.1:8000` locally.
+Do not bind Uvicorn to `0.0.0.0` or expose these controls through a public reverse proxy.

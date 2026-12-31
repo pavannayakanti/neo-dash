@@ -1,0 +1,24 @@
+[Unit]
+Description=neo-dash local market dashboard, Paper Desk, and Scanner
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=neo-dash
+Group=neo-dash
+WorkingDirectory=/opt/neo-dash
+EnvironmentFile=/etc/neo-dash/neo-dash.env
+ExecStart=/opt/neo-dash/.venv/bin/uvicorn app:app --host 127.0.0.1 --port 8000
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/opt/neo-dash/data /opt/neo-dash/logs
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

@@ -19,7 +19,7 @@ def _f(k, d):
 
 
 class ChargeModel:
-    def __init__(self):
+    def __init__(self, overrides=None):
         self.brk_delivery_pct = _f("BROKERAGE_DELIVERY_PCT", 0.20)   # Trade Free plan after 30 days
         self.brk_intraday_flat = _f("BROKERAGE_INTRADAY_FLAT", 10)
         self.brk_intraday_pct = _f("BROKERAGE_INTRADAY_PCT", 0.05)
@@ -31,6 +31,14 @@ class ChargeModel:
         self.sebi_per_cr = 10.0
         self.gst = 0.18
         self.auto_squareoff_fee = _f("AUTO_SQUAREOFF_FEE", 49)       # + GST, if the broker squares you off
+        if overrides:
+            for name in ("brk_delivery_pct", "brk_intraday_flat", "brk_intraday_pct",
+                         "dp_charge", "sebi_per_cr", "gst"):
+                if name in overrides:
+                    setattr(self, name, float(overrides[name]))
+            for name in ("stt", "txn", "stamp"):
+                if name in overrides:
+                    setattr(self, name, overrides[name])
 
     @staticmethod
     def kind(segment: str, product: str) -> str:

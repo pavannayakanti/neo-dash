@@ -5,9 +5,11 @@
 import asyncio
 import os
 import random
+from datetime import date, datetime
 from typing import AsyncIterator, Optional
 
 import clock
+from clock import IST
 from universe import Instrument
 
 
@@ -70,8 +72,11 @@ class MockFeed:
                 continue
             for ins in rnd.sample(self.universe, k=max(1, len(self.universe) // 4)):
                 px, fpx = self._step(ins, rnd)
+                now = clock.now().isoformat()
                 yield {"symbol": ins.symbol, "kind": "cash", "ltp": round(px, 2),
-                       "prev_close": ins.prev_close, "volume": self.vol[ins.symbol], "oi": None}
+                       "prev_close": ins.prev_close, "volume": self.vol[ins.symbol], "oi": None,
+                       "bid": round(px - 0.01, 2), "ask": round(px + 0.01, 2),
+                       "last_trade_time": now, "timestamp": now, "fresh": True}
                 yield {"symbol": ins.symbol, "kind": "fut", "ltp": round(fpx, 2),
                        "prev_close": ins.fut_prev_close, "volume": None, "oi": self.oi[ins.symbol]}
             await asyncio.sleep(self.tick_interval)
@@ -89,12 +94,64 @@ def _pick(msg, *names) -> Optional[float]:
     return None
 
 
+def _book_price(msg, side):
+    levels = getattr(msg, side, None)
+    if isinstance(levels, dict):
+        levels = [levels]
+    if isinstance(levels, (list, tuple)) and levels:
+        level = levels[0]
+        value = level.get("price") if isinstance(level, dict) else getattr(level, "price", None)
+        try:
+            return float(value) if value not in (None, "") else None
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _fresh_trade_time(value):
+    """Return (IST timestamp, was the last trade today?).
+
+    Kotak sends last_trade_time as whole seconds since 1970, or 0 for "never traded". Whether we are
+    still receiving prices is checked separately, from when each tick reached us.
+    """
+    now = clock.now()
+    parsed = None
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, (int, float)) or str(value or "").strip().isdigit():
+        seconds = float(value)
+        if seconds > 1e11:                      # milliseconds
+            seconds /= 1000
+        if seconds <= 0:
+            return None, False
+        try:
+            parsed = datetime.fromtimestamp(seconds, IST)
+        except (ValueError, OverflowError, OSError):
+            return None, False
+    elif value:
+        try:
+            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except ValueError:
+            try:
+                parsed = datetime.combine(now.date(), datetime.strptime(str(value), "%H:%M:%S").time(), tzinfo=IST)
+            except ValueError:
+                return None, False
+    if parsed is None:
+        return None, False
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=IST)
+    else:
+        parsed = parsed.astimezone(IST)
+    age = (now - parsed).total_seconds()
+    return parsed.isoformat(), parsed.date() == now.date() and age >= -120   # allow small clock differences
+
+
 # Candidate attribute names on SFeedScrip. Only `last_traded_price`, `instrument_token`
 # and `trading_symbol` are confirmed in Kotak's README -- run with NEO_DEBUG_FIELDS=1 once
 # during market hours and adjust these lists to the names it prints.
 LTP_FIELDS = ("last_traded_price", "ltp")
 PREV_CLOSE_FIELDS = ("close_price", "prev_close", "previous_close", "close")
-VOLUME_FIELDS = ("volume", "total_traded_volume", "volume_traded_today", "vol")
+VOLUME_FIELDS = ("volume_traded_today", "volume", "total_traded_volume", "vol")
 OI_FIELDS = ("open_interest", "oi", "total_open_interest")
 HIGH_FIELDS = ("high_price", "high", "day_high")
 LOW_FIELDS = ("low_price", "low", "day_low")
@@ -114,11 +171,16 @@ class KotakFeed:
         from neo_api_client.websocket.feed import SFeedScrip, WsToken
 
         from neo_session import get_client
-        client = await asyncio.to_thread(get_client, True)  # fresh login on every (re)connect
+        client = await asyncio.to_thread(get_client)
 
         tokens, by_seg_tok, by_tok = [], {}, {}
+        session_day = clock.now().date()
         for ins in self.universe:
-            for seg, tok, kind in (("nse_cm", ins.cash_token, "cash"), ("nse_fo", ins.fut_token, "fut")):
+            cash_token = ins.cash_token
+            if ins.cash_segment == "mcx_fo" and not cash_token:
+                cash_token = await asyncio.to_thread(_nearest_mcx_token, client, ins.symbol)
+                ins.cash_token = cash_token
+            for seg, tok, kind in ((ins.cash_segment, cash_token, "cash"), ("nse_fo", ins.fut_token, "fut")):
                 if not tok:
                     continue
                 tokens.append(WsToken(seg, str(tok)))
@@ -133,6 +195,8 @@ class KotakFeed:
             await ws.subscribe_scrips(tokens)
             print(f"[kotak] subscribed {len(tokens)} instruments")
             async for msg in ws:
+                if clock.now().date() != session_day:
+                    raise RuntimeError("daily data session refresh")
                 if not isinstance(msg, SFeedScrip):
                     continue
                 if self.debug and not self._printed:
@@ -145,6 +209,11 @@ class KotakFeed:
                 if not hit:
                     continue
                 symbol, kind = hit
+                raw_trade_time = next(
+                    (getattr(msg, field) for field in ("last_trade_time", "last_traded_time")
+                     if getattr(msg, field, None) is not None), None
+                )
+                last_trade_time, fresh = _fresh_trade_time(raw_trade_time)
                 yield {
                     "symbol": symbol, "kind": kind,
                     "ltp": _pick(msg, *LTP_FIELDS),
@@ -153,4 +222,31 @@ class KotakFeed:
                     "oi": _pick(msg, *OI_FIELDS) if kind == "fut" else None,
                     "high": _pick(msg, *HIGH_FIELDS), "low": _pick(msg, *LOW_FIELDS),
                     "atp": _pick(msg, *ATP_FIELDS) if kind == "cash" else None,
+                    "bid": _book_price(msg, "buy") if kind == "cash" else None,
+                    "ask": _book_price(msg, "sell") if kind == "cash" else None,
+                    "last_trade_time": last_trade_time, "fresh": fresh,
+                    "timestamp": clock.now().isoformat(),
                 }
+
+
+def _nearest_mcx_token(client, symbol):
+    results = client.search_scrip(exchange_segment="mcx_fo", symbol=symbol, option_type="FUT")
+    if isinstance(results, dict):
+        results = results.get("data", results.get("scrips", []))
+    today = clock.now().date()
+    choices = []
+    for row in results if isinstance(results, list) else []:
+        expiry_value = row.get("pExpiryDate") or row.get("expiry_date") or row.get("expiry")
+        try:
+            expiry = datetime.strptime(str(expiry_value), "%d%b%Y").date()
+        except (TypeError, ValueError):
+            try:
+                expiry = date.fromisoformat(str(expiry_value)[:10])
+            except (TypeError, ValueError):
+                continue
+        token = row.get("instrument_token") or row.get("pSymbol") or row.get("pSymbolId")
+        if token and expiry >= today:
+            choices.append((expiry, str(token)))
+    if not choices:
+        raise RuntimeError("No current MCX futures contract found for configured scanner symbol")
+    return min(choices)[1]

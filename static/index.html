@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Market Flow</title>
 <script src="/static/d3.min.js"></script>
+<script src="/static/paper-hands.js"></script>
 <style>
   :root {
     --bg: #04070c; --panel: #0a1018; --grid: #13202c; --text: #cfe3ee; --dim: #5d7686;
@@ -23,7 +24,10 @@
   #sectors { display: flex; gap: 6px; padding: 6px 16px; height: 32px; overflow: hidden; border-bottom: 1px solid var(--grid); }
   .chip { font-size: 10px; padding: 3px 8px; border-radius: 3px; border: 1px solid; white-space: nowrap; }
   main { display: grid; grid-template-columns: 1fr 340px; height: calc(100% - 76px); }
-  #flow { width: 100%; height: 100%; overflow: hidden; }
+  #flow-pane { position: relative; min-width: 0; min-height: 0; }
+  #flow { display: block; width: 100%; height: 100%; overflow: hidden; }
+  #volume-legend { position: absolute; top: 9px; left: 10px; display: flex; align-items: center; gap: 6px; padding: 4px 6px; border: 1px solid var(--grid); border-radius: 3px; background: rgba(4,7,12,.82); color: var(--dim); font-size: 8px; letter-spacing: .08em; pointer-events: none; }
+  #volume-legend span { width: 5px; height: 5px; border-radius: 50%; background: #e6f4fa; box-shadow: 0 0 6px #e6f4fa; }
   #cards { border-left: 1px solid var(--grid); padding: 10px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
   .card { border: 1px solid; border-radius: 6px; padding: 10px 12px; background: var(--panel); position: relative; }
   .card.up { border-color: var(--up); box-shadow: inset 0 0 24px var(--up-dim); }
@@ -37,6 +41,33 @@
   .meta { font-size: 10px; color: var(--dim); line-height: 1.6; }
   .meta span { color: var(--text); }
   .card svg { width: 100%; height: 36px; display: block; margin-top: 4px; }
+  #structure-dialog { width: min(760px, calc(100vw - 32px)); max-height: 88vh; overflow-y: auto; padding: 18px; color: var(--text); background: #070c13; border: 1px solid var(--grid); border-radius: 8px; box-shadow: 0 16px 48px #000; }
+  #structure-dialog::backdrop { background: rgba(0,0,0,.72); }
+  #structure-dialog h2 { margin: 0 0 14px; font-size: 16px; letter-spacing: .08em; display: flex; justify-content: space-between; align-items: center; }
+  #structure-dialog .x { background: none; border: 0; color: var(--dim); font-size: 22px; cursor: pointer; }
+  .structure-layout { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(220px, .75fr); gap: 14px; }
+  .structure-chart, .structure-levels { border: 1px solid var(--grid); border-radius: 5px; padding: 10px; background: var(--panel); }
+  .structure-chart svg { display: block; width: 100%; height: 290px; }
+  .structure-level { display: flex; justify-content: space-between; gap: 8px; padding: 8px 2px; border-bottom: 1px solid var(--grid); font-size: 10px; }
+  .structure-level:last-child { border-bottom: 0; }
+  .structure-level span { color: var(--dim); }
+  .structure-zones { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
+  .structure-zone { border: 1px solid var(--grid); border-radius: 5px; padding: 9px; font-size: 10px; background: var(--panel); }
+  .structure-zone b { display: block; margin-bottom: 4px; }
+  .structure-note { font-size: 9px; color: var(--dim); line-height: 1.5; margin-top: 10px; }
+  #structure-hover { position: fixed; z-index: 20; display: none; width: min(320px, calc(100vw - 24px)); max-height: 42vh; overflow-y: auto; padding: 10px; border: 1px solid var(--grid); border-radius: 6px; background: #080e16; box-shadow: 0 6px 18px rgba(0,0,0,.55); pointer-events: none; }
+  .structure-hover-title { display: flex; justify-content: space-between; gap: 12px; font-size: 11px; font-weight: 700; letter-spacing: .06em; margin-bottom: 8px; }
+  .structure-hover-summary, .structure-hover-levels { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .structure-hover-item { min-width: 0; border: 1px solid var(--grid); border-radius: 4px; padding: 6px 7px; font-size: 9px; }
+  .structure-hover-item span { display: block; color: var(--dim); font-size: 8px; letter-spacing: .08em; margin-bottom: 3px; }
+  .structure-hover-item b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .structure-hover-zones { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
+  .structure-hover-zone { border-left: 2px solid; background: var(--panel); padding: 5px 7px; font-size: 9px; }
+  .structure-hover-note { color: var(--dim); font-size: 8px; line-height: 1.4; margin-top: 7px; }
+  @media (max-width: 560px) {
+    .structure-layout { grid-template-columns: 1fr; }
+    .structure-chart svg { height: 220px; }
+  }
   .label { font-size: 9px; letter-spacing: .15em; color: var(--dim); margin: 4px 2px 0; }
   text { font-family: var(--mono); }
   g.tile, .card { cursor: pointer; }
@@ -87,6 +118,64 @@
   .range u { position: absolute; top: -2px; width: 1px; height: 10px; background: #f5c451; }
   .rlbl { display: flex; justify-content: space-between; font-size: 9px; color: var(--dim); }
   #sq { font-size: 10px; color: #f5c451; }
+  #feature-tabs { display: flex; gap: 6px; height: 36px; align-items: center; padding: 3px 16px; overflow-x: auto; border-bottom: 1px solid var(--grid); }
+  #feature-tabs button { font: inherit; white-space: nowrap; color: var(--dim); background: transparent; border: 1px solid var(--grid); border-radius: 4px; padding: 5px 10px; cursor: pointer; }
+  #feature-tabs button.on { color: #04070c; background: #7cc4ff; border-color: #7cc4ff; font-weight: 700; }
+  main { height: calc(100% - 112px); }
+  #feature-screen { display: none; height: calc(100% - 112px); padding: 10px; overflow: auto; }
+  .feature-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+  .feature-box { min-width: 0; border: 1px solid var(--grid); border-radius: 5px; background: var(--panel); padding: 10px; }
+  .feature-box h3 { margin: 0 0 8px; font-size: 11px; color: var(--dim); letter-spacing: .1em; }
+  .feature-value { font-size: clamp(17px, 3vw, 25px); font-weight: 700; }
+  .feature-actions { display: flex; gap: 6px; flex-wrap: wrap; margin: 7px 0; }
+  .feature-actions button, .feature-actions select, .feature-actions input { font: inherit; color: var(--text); background: #070c13; border: 1px solid var(--grid); border-radius: 4px; padding: 6px 8px; }
+  .feature-actions button { cursor: pointer; }
+  .feature-table { width: 100%; border-collapse: collapse; font-size: 10px; }
+  .feature-table th, .feature-table td { padding: 6px 4px; border-bottom: 1px solid var(--grid); text-align: left; }
+  .feature-table th { color: var(--dim); position: sticky; top: 0; background: var(--panel); }
+  #drawer:not(.open) { box-shadow: none !important; }
+  /* Paper desk: its own look, scoped to .pd */
+  .pd { --ink: #f6efdf; --soft: #a9c2c4; --line: #2a5560; --good: #62d6a8; --bad: #ff8570; --hot: #ffd25e; margin: -10px; min-height: calc(100% + 20px); background: #0b2830; color: var(--ink); font: 15px/1.5 Inter, "Segoe UI", system-ui, sans-serif; }
+  .pd * { min-width: 0; } .pd h2 { margin: 0 0 4px; font-size: 20px; line-height: 1.2; } .pd p { margin: 0; color: var(--soft); font-size: 14px; }
+  .pd .good { color: var(--good); } .pd .bad { color: var(--bad); }
+  .pd-top, .pd-bar, .pd-in { max-width: 1280px; margin: 0 auto; padding: 14px 16px; }
+  .pd-top { display: flex; flex-wrap: wrap; gap: 10px 32px; justify-content: space-between; align-items: end; }
+  .pd-tag { display: inline-block; margin-bottom: 6px; padding: 2px 9px; border-radius: 5px; background: var(--hot); color: #2b2100; font-size: 14px; font-weight: 600; }
+  .pd-bal { font-size: clamp(38px, 6vw, 56px); line-height: 1; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .pd-kp { display: flex; flex-wrap: wrap; gap: 6px 26px; color: var(--soft); font-size: 14px; } .pd-kp b { display: block; color: var(--ink); font-size: 20px; font-variant-numeric: tabular-nums; } .pd-kp b.good { color: var(--good); } .pd-kp b.bad { color: var(--bad); }
+  .pd-bar { padding-top: 0; display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; font-size: 14px; color: var(--soft); }
+  .pd-bar button { min-height: 42px; padding: 0 14px; font: 600 15px/1 inherit; font-family: inherit; color: var(--ink); background: #113640; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; } .pd-bar button[aria-pressed=true] { background: var(--hot); color: #2b2100; }
+  .pd-bar label { display: flex; gap: 8px; align-items: center; min-height: 42px; cursor: pointer; } .pd-bar input { width: 18px; height: 18px; accent-color: var(--hot); }
+  .pd :focus-visible { outline: 3px solid var(--hot); outline-offset: 2px; }
+  .pd-warn { background: var(--bad); color: #2c0a03; padding: 8px 16px; font-size: 14px; font-weight: 600; } .pd-warn:empty, .pd-sample:empty { display: none; } .pd-sample { background: var(--hot); color: #2b2100; padding: 8px 16px; font-size: 14px; font-weight: 600; text-align: center; }
+  .pd-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 28px 36px; padding-block: 24px; }
+  .pd svg.pd-chart { display: block; width: 100%; height: 220px; margin-top: 6px; } .pd svg text { font-family: Inter, "Segoe UI", system-ui, sans-serif; }
+  .pd-t { overflow-x: auto; } .pd table { width: 100%; border-collapse: collapse; margin-top: 6px; font-size: 14px; font-variant-numeric: tabular-nums; }
+  .pd td, .pd th { padding: 8px 6px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; } .pd th { color: var(--soft); font-weight: 400; } .pd td:first-child, .pd th:first-child { text-align: left; white-space: normal; }
+  .pd tr[data-f] { cursor: pointer; } .pd tr.on td:first-child { color: var(--hot); }
+  .pd-log { max-height: 440px; overflow: auto; margin: 6px 0 0; padding: 0; list-style: none; font-size: 14px; } .pd-log li { display: grid; grid-template-columns: 92px 1fr auto; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--line); } .pd-log span { color: var(--soft); }
+  .pd-checks { list-style: none; margin: 6px 0 0; padding: 0; } .pd-checks li { display: grid; grid-template-columns: 46px 1fr; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); font-size: 14px; } .pd-checks b { align-self: start; text-align: center; border-radius: 5px; padding: 1px 0; background: var(--good); color: #06251a; } .pd-checks .off { background: var(--bad); color: #2c0a03; } .pd-checks span { display: block; color: var(--soft); }
+  .pd details { grid-column: 1 / -1; border-top: 1px solid var(--line); padding-top: 12px; } .pd summary { cursor: pointer; font-size: 17px; font-weight: 600; }
+  @media (max-width: 860px) { .pd-grid { grid-template-columns: minmax(0, 1fr); } }
+  .scanner-row { cursor: pointer; }
+  .scanner-row:hover { background: #101a25; }
+  .scanner-chart { height: 230px; width: 100%; display: block; border: 1px solid var(--grid); }
+  .feature-warning { border-left: 3px solid #f5c451; padding: 6px 8px; margin: 6px 0; background: rgba(245,196,81,.1); font-size: 10px; }
+  .feature-alert { border-left: 3px solid #7cc4ff; border-bottom: 1px solid var(--grid); padding: 7px 4px; font-size: 10px; line-height: 1.5; }
+  @media (max-width: 700px) {
+    header { gap: 7px; padding: 6px 8px; height: auto; min-height: 44px; flex-wrap: wrap; }
+    header .title { font-size: 10px; }
+    header .status { width: 100%; margin-left: 0; }
+    #sectors { padding-left: 8px; }
+    main { grid-template-columns: 1fr; }
+    #flow-pane { display: none; }
+    #cards { border-left: 0; }
+    #feature-screen { padding: 7px; }
+    .pd { margin: -7px; }
+    .feature-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .feature-table { min-width: 470px; }
+    .table-scroll { overflow-x: auto; }
+  }
   .tag { font-size: 8px; padding: 1px 4px; border-radius: 2px; border: 1px solid var(--grid); color: var(--dim); margin-left: 4px; }
   #phase { font-size: 10px; padding: 3px 8px; border-radius: 3px; border: 1px solid var(--grid); cursor: help; }
   #phase.PRIME { border-color: var(--up); color: var(--up); } #phase.OPENING, #phase.MIDDAY { border-color: #f5c451; color: #f5c451; }
@@ -134,15 +223,25 @@
   <div class="status"><span class="dot" id="dot"></span><span id="status">connecting…</span></div>
 </header>
 <div id="sectors"></div>
+<nav id="feature-tabs" aria-label="Dashboard features">
+  <button class="on" data-feature="dashboard" onclick="showFeature('dashboard')">Dashboard</button>
+  <button data-feature="paper" onclick="showFeature('paper')">Paper trades</button>
+  <button data-feature="scanner" onclick="showFeature('scanner')">Scanner</button>
+</nav>
 <main>
-  <svg id="flow"></svg>
+  <div id="flow-pane">
+    <svg id="flow"></svg>
+    <div id="volume-legend" title="Pulses show recent traded-volume increases for the most active updated stocks. Color follows daily price move; this is not bid/ask depth."><span></span> LIVE VOL FLOW</div>
+  </div>
   <div id="cards"></div>
 </main>
+<section id="feature-screen" aria-live="polite"></section>
 
 <aside id="drawer">
   <h2><span id="o-sym">—</span><button class="x" onclick="closeOrder()">×</button></h2>
   <div class="note" id="o-ltp"></div>
   <div id="o-range"></div>
+  <button class="hbtn" id="o-structure-open" onclick="openStructure()" style="display:none;margin:8px 0">PRICE STRUCTURE</button>
   <div id="o-form">
     <div class="seg" id="o-segment">
       <button data-v="cash" class="n">STOCK</button><button data-v="fut" class="n">FUTURES</button>
@@ -169,6 +268,12 @@
   <div class="note" id="o-limits" style="margin-top:12px"></div>
 </aside>
 
+<dialog id="structure-dialog">
+  <h2><span id="structure-title">PRICE STRUCTURE</span><button class="x" onclick="$('structure-dialog').close()" aria-label="Close">×</button></h2>
+  <div id="structure-content"></div>
+</dialog>
+<div id="structure-hover" role="tooltip" aria-hidden="true"></div>
+
 <script>
 const UP = getComputedStyle(document.documentElement).getPropertyValue("--up").trim();
 const DN = getComputedStyle(document.documentElement).getPropertyValue("--dn").trim();
@@ -184,7 +289,9 @@ const svg = d3.select("#flow");
 const gField = svg.append("g").attr("class", "field");   // faint intraday paths
 const gBar = svg.append("g").attr("class", "bar");
 const gLinks = svg.append("g").attr("class", "links");
+const gVolume = svg.append("g").attr("class", "volume");
 const gTiles = svg.append("g").attr("class", "tiles");
+let seenVolumeSeq = null;
 
 // glow filter
 const defs = svg.append("defs");
@@ -277,6 +384,7 @@ function render(s) {
     .attr("stroke-width", d => 0.6 + Math.min(4, Math.abs(d.pct)))
     .attr("opacity", d => 0.18 + Math.min(0.5, Math.abs(d.pct) / 6))
     .transition().duration(600).attr("d", linkD);
+  animateVolume(stocks);
 
   // --- tiles ---
   const tiles = gTiles.selectAll("g.tile").data(stocks, d => d.symbol).join(enter => {
@@ -307,6 +415,48 @@ function render(s) {
 
   renderCards(s);
   renderTrading(s);
+  renderFeature(s);
+  refreshStructureHover(s);
+}
+
+function animateVolume(stocks) {
+  if (seenVolumeSeq === null) {
+    seenVolumeSeq = new Map(stocks.map(d => [d.symbol, Number(d.volume_seq) || 0]));
+    return;
+  }
+  const updates = [];
+  stocks.forEach(d => {
+    const current = Number(d.volume_seq) || 0;
+    const previous = seenVolumeSeq.get(d.symbol);
+    seenVolumeSeq.set(d.symbol, current);
+    if (previous == null || current <= previous || !(d.volume_flow > 0)) return;
+    updates.push(d);
+  });
+  if (!updates.length) return;
+
+  const active = updates.sort((a, b) => b.volume_flow - a.volume_flow).slice(0, 10);
+  const maxFlow = d3.max(active, d => d.volume_flow) || 1;
+  active.forEach((d, i) => {
+    const path = gLinks.selectAll("path").filter(p => p.symbol === d.symbol).node();
+    if (!path) return;
+    const length = path.getTotalLength();
+    if (!length) return;
+    const ratio = Math.sqrt(d.volume_flow / maxFlow);
+    const pulse = gVolume.append("circle")
+      .attr("r", 1.2 + ratio * 1.3)
+      .attr("fill", col(d.pct))
+      .attr("opacity", 0.5 + ratio * 0.3);
+    const start = (i % 3) * 0.025;
+    pulse.attr("transform", pointOnPath(path, length, start))
+      .transition().duration(850).ease(d3.easeLinear)
+      .attrTween("transform", () => t => pointOnPath(path, length, start + (1 - start) * t))
+      .on("end", function() { d3.select(this).remove(); });
+  });
+}
+
+function pointOnPath(path, length, progress) {
+  const point = path.getPointAtLength(length * progress);
+  return `translate(${point.x},${point.y})`;
 }
 
 function rangeBar(d) {
@@ -316,11 +466,147 @@ function rangeBar(d) {
     <div class="rlbl"><span>L ${fmt(d.day_low)}</span><span style="color:#f5c451">${d.vwap != null ? "VWAP " + fmt(d.vwap) : ""}</span><span>H ${fmt(d.day_high)}</span></div>`;
 }
 
+function structureHTML(d) {
+  const blocks = d.order_blocks || {}, liquidity = d.liquidity || {};
+  const zones = [
+    { key: "demand", label: "DEMAND · OB PROXY", color: UP },
+    { key: "supply", label: "SUPPLY · OB PROXY", color: DN },
+  ].filter(z => blocks[z.key]);
+  const levels = [
+    { label: "BUY-SIDE LIQUIDITY", value: liquidity.buy_side?.price, detail: liquidity.buy_side?.label, color: UP },
+    { label: "SELL-SIDE LIQUIDITY", value: liquidity.sell_side?.price, detail: liquidity.sell_side?.label, color: DN },
+    { label: "SUPPORT", value: d.support, color: "#7cc4ff" },
+    { label: "RESISTANCE", value: d.resistance, color: "#ff9f43" },
+    { label: "VWAP", value: d.vwap, color: "#f5c451" },
+    { label: "LAST PRICE", value: d.ltp, color: "#fff", dash: "4 3" },
+  ].filter(x => Number.isFinite(x.value));
+  const values = [d.ltp, ...levels.map(x => x.value),
+    ...zones.flatMap(z => [blocks[z.key].low, blocks[z.key].high])].filter(Number.isFinite);
+  let low = Math.min(...values), high = Math.max(...values);
+  const pad = (high - low) * 0.12 || Math.max(high * 0.002, 0.05);
+  low -= pad; high += pad;
+  const y = price => 234 - (price - low) / (high - low) * 210;
+  const marks = zones.map(z => {
+    const b = blocks[z.key], top = y(b.high), bottom = y(b.low);
+    return `<rect x="42" y="${top}" width="310" height="${Math.max(3, bottom - top)}" fill="${z.color}" fill-opacity=".16"/>`;
+  }).join("");
+  const rules = levels.map(x => `<line x1="42" x2="352" y1="${y(x.value)}" y2="${y(x.value)}" stroke="${x.color}" stroke-width="${x.label === "LAST PRICE" ? 2 : 1}" ${x.dash ? `stroke-dasharray="${x.dash}"` : ""}/>`).join("");
+  const ticks = [high, (high + low) / 2, low].map(price =>
+    `<text x="2" y="${y(price) + 3}" fill="var(--dim)" font-size="9">${fmt(price)}</text>`).join("");
+  const volume = d.vol_ratio == null ? "n/a" : `${d.vol_ratio}× usual`;
+  const levelRows = levels.map(x => `<div class="structure-level"><span style="color:${x.color}">${x.label}${x.detail ? ` · ${x.detail}` : ""}</span><b>₹${fmt(x.value)}</b></div>`).join("");
+  const zoneCards = zones.length ? zones.map(z => {
+    const b = blocks[z.key];
+    return `<div class="structure-zone" style="border-left:3px solid ${z.color}"><b style="color:${z.color}">${z.label}</b>₹${fmt(b.low)} – ₹${fmt(b.high)}</div>`;
+  }).join("") : `<div class="structure-zone">No qualified swing base yet. Zones build from live price samples.</div>`;
+  return `<div class="structure-layout">
+    <div class="structure-chart"><div class="label">PRICE LEVELS · INTRADAY</div>
+      <svg viewBox="0 0 360 260" preserveAspectRatio="none" role="img" aria-label="Price-action zone plot">
+        ${ticks}<line x1="42" x2="352" y1="24" y2="24" stroke="var(--grid)"/><line x1="42" x2="352" y1="129" y2="129" stroke="var(--grid)"/><line x1="42" x2="352" y1="234" y2="234" stroke="var(--grid)"/>
+        ${marks}${rules}
+      </svg>
+      <div class="structure-note">Lines and shaded zones show relative price levels; matching labels and exact prices are listed alongside.</div>
+    </div>
+    <div class="structure-levels"><div class="label">REFERENCE LEVELS</div>${levelRows}
+      <div class="structure-level"><span>TRADED-VOLUME PACE</span><b>${volume}</b></div>
+    </div>
+  </div>
+  <div class="structure-zones">${zoneCards}</div>
+  <div class="structure-note">Swing-derived zones are estimates, not exchange order blocks. Liquidity references use price levels and relative volume only; live bid/ask depth is unavailable in this feed.</div>`;
+}
+
+function openStructure() {
+  const d = stockOf(O.sym);
+  if (!d) return;
+  $("structure-title").textContent = `${O.sym} · PRICE STRUCTURE`;
+  $("structure-content").innerHTML = structureHTML(d);
+  $("structure-dialog").showModal();
+}
+
+function structurePreviewHTML(d) {
+  const liquidity = d.liquidity || {};
+  const blocks = d.order_blocks || {};
+  const items = [
+    { label: "LAST PRICE", value: `₹${fmt(d.ltp)}` },
+    { label: "VWAP", value: d.vwap == null ? "—" : `₹${fmt(d.vwap)}` },
+    { label: "SUPPORT", value: d.support == null ? "—" : `₹${fmt(d.support)}` },
+    { label: "RESISTANCE", value: d.resistance == null ? "—" : `₹${fmt(d.resistance)}` },
+    { label: "BUY-SIDE LEVEL", value: liquidity.buy_side ? `${liquidity.buy_side.label} · ₹${fmt(liquidity.buy_side.price)}` : "—" },
+    { label: "SELL-SIDE LEVEL", value: liquidity.sell_side ? `${liquidity.sell_side.label} · ₹${fmt(liquidity.sell_side.price)}` : "—" },
+  ];
+  const zones = [
+    { key: "demand", label: "DEMAND", color: UP },
+    { key: "supply", label: "SUPPLY", color: DN },
+  ].filter(z => blocks[z.key]).map(z => {
+    const b = blocks[z.key];
+    return `<div class="structure-hover-zone" style="border-color:${z.color}"><b style="color:${z.color}">${z.label}</b> · ₹${fmt(b.low)}–${fmt(b.high)}</div>`;
+  }).join("");
+  return `<div class="structure-hover-title"><span>${d.symbol} · STRUCTURE</span><span style="color:${col(d.pct)}">${sign(d.pct)}</span></div>
+    <div class="structure-hover-summary">
+      <div class="structure-hover-item"><span>BIAS · SCORE</span><b style="color:${col(d.pct)}">${d.bias} · ${d.score}</b></div>
+      <div class="structure-hover-item"><span>VOLUME PACE</span><b>${d.vol_ratio == null ? "n/a" : `${d.vol_ratio}× usual`}</b></div>
+    </div>
+    <div class="structure-hover-levels" style="margin-top:6px">${items.map(x =>
+      `<div class="structure-hover-item"><span>${x.label}</span><b>${x.value}</b></div>`).join("")}</div>
+    ${zones ? `<div class="structure-hover-zones">${zones}</div>` : ""}
+    <div class="structure-hover-note">Swing zones are estimates; live order-book depth is unavailable.</div>`;
+}
+
+let hoveredStructureSymbol = null;
+let structureHoverPoint = null;
+function positionStructureHover() {
+  const popup = $("structure-hover");
+  if (!structureHoverPoint || popup.style.display === "none") return;
+  const rect = popup.getBoundingClientRect();
+  const gap = 14, margin = 8;
+  let left = structureHoverPoint.x + gap, top = structureHoverPoint.y + gap;
+  if (left + rect.width > innerWidth - margin) left = structureHoverPoint.x - rect.width - gap;
+  if (top + rect.height > innerHeight - margin) top = structureHoverPoint.y - rect.height - gap;
+  popup.style.left = `${Math.max(margin, Math.min(left, innerWidth - rect.width - margin))}px`;
+  popup.style.top = `${Math.max(margin, Math.min(top, innerHeight - rect.height - margin))}px`;
+}
+function hideStructureHover() {
+  hoveredStructureSymbol = null;
+  structureHoverPoint = null;
+  const popup = $("structure-hover");
+  popup.style.display = "none";
+  popup.setAttribute("aria-hidden", "true");
+}
+function updateStructureHover(d) {
+  const popup = $("structure-hover");
+  popup.innerHTML = structurePreviewHTML(d);
+  popup.style.display = "block";
+  popup.setAttribute("aria-hidden", "false");
+  positionStructureHover();
+}
+function trackStructureHover(event) {
+  const node = event.target?.closest?.(".card");
+  if (!node) {
+    if (event.type === "pointermove") hideStructureHover();
+    return;
+  }
+  const symbol = node.dataset.symbol;
+  const d = stockOf(symbol);
+  if (!d) return;
+  if (symbol !== hoveredStructureSymbol) {
+    hoveredStructureSymbol = symbol;
+    updateStructureHover(d);
+  }
+  structureHoverPoint = { x: event.clientX, y: event.clientY };
+  positionStructureHover();
+}
+function refreshStructureHover(s) {
+  if (!hoveredStructureSymbol) return;
+  const d = s.stocks.find(x => x.symbol === hoveredStructureSymbol);
+  if (!d) return hideStructureHover();
+  updateStructureHover(d);
+}
+
 function card(d) {
   const up = d.pct >= 0, c = col(d.pct);
   const pv = d.support != null || d.resistance != null
     ? `S <span>${d.support != null ? fmt(d.support) : "—"}</span> · R <span>${d.resistance != null ? fmt(d.resistance) : "—"}</span>` : "pivots: n/a";
-  return `<div class="card ${up ? "up" : "dn"}" onclick="openOrder('${d.symbol}')">
+  return `<div class="card ${up ? "up" : "dn"}" data-symbol="${d.symbol}" onclick="openOrder('${d.symbol}')">
     <div class="row"><div><div class="sym">${d.symbol}</div><div class="sec">${d.sector}</div></div>
       <div class="row" style="gap:8px"><span class="badge" style="background:${c}">${d.bias}</span>
       <div class="score" style="border-color:${c};color:${c}">${d.score}</div></div></div>
@@ -432,6 +718,8 @@ function renderCards(s) {
 const O = { sym: null, segment: "cash", side: "B", ticket: null, timer: null };
 const $ = id => document.getElementById(id);
 const tf = d3.format(",.0f");
+document.addEventListener("pointerover", trackStructureHover);
+document.addEventListener("pointermove", trackStructureHover);
 
 async function api(path, body) {
   const headers = { "Content-Type": "application/json" };
@@ -449,8 +737,10 @@ async function api(path, body) {
 function stockOf(sym) { return last?.stocks.find(d => d.symbol === sym); }
 
 function openOrder(sym, plan) {
+  hideStructureHover();
   $("drawer").classList.add("open");
   $("o-form").style.display = sym ? "" : "none";
+  $("o-structure-open").style.display = sym ? "" : "none";
   if (!sym) { $("o-sym").textContent = "Orders & positions"; $("o-ltp").textContent = ""; return; }
   O.sym = sym; O.segment = "cash"; O.side = "B"; $("o-avg").value = "";
   O.plan = plan || null;
@@ -623,11 +913,16 @@ async function toggleKill() {
 function renderTrading(s) {
   const t = s.trading; if (!t) return;
   const m = $("mode"); m.textContent = t.mode.toUpperCase(); m.className = "mode " + t.mode;
-  const k = $("kill"); k.classList.toggle("on", t.killed); k.textContent = t.killed ? "TRADING HALTED" : "KILL SWITCH";
+  const k = $("kill"); k.classList.toggle("on", t.killed);
+  k.textContent = t.killed ? (t.mode === "live" ? "NEW RISK HALTED" : "TRADING HALTED") : "KILL SWITCH";
   $("pnl").innerHTML = t.mode === "paper" && t.positions.length
     ? `NET P&L <b style="color:${col(t.pnl_net)}">${rs(t.pnl_net)}</b> <span style="color:var(--dim);font-size:10px">(gross ${rs(t.pnl)})</span>` : "";
   const L = t.limits;
-  $("o-limits").innerHTML = `Limits · ${L.max_qty_cash} sh / ₹${tf(L.max_value_cash)} per stock order · futures ${L.allow_fo ? `${L.max_lots_fo} lot / ₹${tf(L.max_value_fo)}` : "OFF"} · ${t.orders_today}/${L.max_orders_day} orders today · limit orders only, ±${L.price_band_pct}% of LTP`;
+  const R = t.live_safety;
+  const liveSafety = t.mode === "live" && R
+    ? `<div class="note">Live gate: ${R.kill_state_error ? "BLOCKED — kill-switch state needs repair" : R.enabled ? (R.synced ? `account synced · ₹${tf(R.exposure)} / ₹${tf(R.cap)} exposure` : "BLOCKED — account not verified") : "DISABLED — LIVE_TRADING_ENABLED=0"} · no futures · sells reduce verified holdings only</div>`
+    : "";
+  $("o-limits").innerHTML = `Limits · ${L.max_qty_cash} sh / ₹${tf(L.max_value_cash)} per stock order · futures ${L.allow_fo ? `${L.max_lots_fo} lot / ₹${tf(L.max_value_fo)}` : "OFF"} · ${t.orders_today}/${L.max_orders_day} orders today · limit orders only, ±${L.price_band_pct}% of LTP${liveSafety}`;
   $("o-pos").innerHTML = t.positions.length ? `<table class="ol">${t.positions.map(p =>
     `<tr style="cursor:pointer" onclick="openOrder('${p.symbol}')"><td>${p.symbol}${p.segment === "fut" ? " FUT" : ""}${p.held_overnight ? '<span class="tag">HELD</span>' : ""}</td><td>${PROD_NAME[p.product] || p.product}</td><td>${p.qty}</td><td>@${fmt(p.avg)}</td>
       <td title="gross">${rs(p.unrealised + p.realised)}</td><td style="color:${col(p.net_if_exit_now)};font-weight:700" title="net if you exit now, after all charges">${rs(p.net_if_exit_now)}</td></tr>`).join("")}</table>
@@ -646,8 +941,252 @@ function renderTrading(s) {
         (STOCK_MODE() ? `${d.signal}${d.vol_ratio != null ? ` · Vol ${d.vol_ratio}x usual` : ""}`
                       : `${d.fut_ltp ? `FUT ₹${fmt(d.fut_ltp)} · ` : ""}${d.buildup}`);
       $("o-range").innerHTML = rangeBar(d);
+      $("o-structure-open").style.display = "";
+      if ($("structure-dialog").open) {
+        $("structure-content").innerHTML = structureHTML(d);
+      }
     }
   }
+}
+
+// ================================================================ paper/scanner ==
+let ACTIVE_FEATURE = "dashboard";
+let paperFinger = null, paperHands = null, paperPreview = false;
+let selectedScannerSymbol = null;
+let scannerFilters = { market: "all", timeframe: "all", type: "all" };
+
+function showFeature(name) {
+  ACTIVE_FEATURE = name;
+  document.querySelectorAll("#feature-tabs button").forEach(b => b.classList.toggle("on", b.dataset.feature === name));
+  $("feature-screen").style.display = name === "dashboard" ? "none" : "block";
+  document.querySelector("main").style.display = name === "dashboard" ? "" : "none";
+  if (last) renderFeature(last);
+}
+
+function featureRows(obj, fields) {
+  return `<div class="table-scroll"><table class="feature-table"><thead><tr>${fields.map(x => `<th>${x[1]}</th>`).join("")}</tr></thead><tbody>${
+    Object.entries(obj || {}).map(([key, row]) => `<tr>${fields.map(([name]) =>
+      `<td>${name === "rule" ? key : row[name] ?? "—"}</td>`).join("")}</tr>`).join("")
+  }</tbody></table></div>`;
+}
+
+async function paperAction(path, body) {
+  const response = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body) });
+  if (!response.ok) throw new Error(`Paper Desk request failed (${response.status})`);
+  return response.json();
+}
+
+const pdEsc = v => String(v ?? "").replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const pdRs = (v, d = 2) => `${v < 0 ? "−" : v > 0 ? "+" : ""}₹${Math.abs(v).toLocaleString("en-IN", { minimumFractionDigits: d, maximumFractionDigits: d })}`;
+const pdPlain = (v, d = 2) => pdRs(v, d).replace("+", "");
+const pdDay = d => new Date(d.slice(0, 10) + "T00:00").toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" });
+const pdCls = v => v > 0 ? "good" : v < 0 ? "bad" : "";
+
+function pdLine(id, values, refs, color, left, right) {
+  const svg = $(id), W = svg.clientWidth, R = 72;
+  if (!W) return;
+  const all = values.concat(refs.map(r => r[0]));
+  let lo = Math.min(...all), hi = Math.max(...all);
+  const pad = (hi - lo || Math.abs(hi) * .01 || 1) * .1; lo -= pad; hi += pad;
+  const x = i => 4 + (W - R - 8) * i / Math.max(1, values.length - 1), y = v => 12 + 178 * (1 - (v - lo) / (hi - lo));
+  const end = values.length - 1;
+  svg.innerHTML = refs.map(([v, name, c]) => `<line x1="4" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="${c}" stroke-dasharray="4 4"/><text x="${W - R + 6}" y="${y(v) + 4}" font-size="14" fill="var(--soft)">${name}</text>`).join("")
+    + `<polyline points="${values.map((v, i) => `${x(i)},${y(v)}`).join(" ")}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round"/><circle cx="${x(end)}" cy="${y(values[end])}" r="4.5" fill="${color}"/>`
+    + `<text x="4" y="214" font-size="14" fill="var(--soft)">${pdEsc(left)}</text><text x="${W - R}" y="214" text-anchor="end" font-size="14" fill="var(--soft)">${pdEsc(right)}</text>`;
+}
+
+// Built once per visit to the tab, so price pushes don't reset scrolling, focus or the hands' movement.
+function buildPaper() {
+  $("feature-screen").innerHTML = `<div class="pd" id="pd">
+    <div class="pd-warn" id="pd-warn"></div><div class="pd-sample" id="pd-sample"></div>
+    <div class="pd-top"><div><span class="pd-tag">Paper trades: pretend money only</span><div class="pd-bal" id="pd-bal"></div></div><div class="pd-kp" id="pd-kp"></div></div>
+    <div class="pd-bar"><button id="pd-pause"></button><button id="pd-close">Close all paper trades</button>
+      <label><input type="checkbox" id="pd-filter">Skip buys with strong resistance before the target</label>
+      <label><input type="checkbox" id="pd-preview">Preview with sample trades</label></div>
+    <div id="paper-hands"></div>
+    <div class="pd-in pd-grid">
+      <section><h2 id="pd-ct"></h2><p id="pd-cs"></p><svg class="pd-chart" id="pd-chart" role="img" aria-label="Price of the selected trade"></svg></section>
+      <section><h2>Balance</h2><p id="pd-bs"></p><svg class="pd-chart" id="pd-eq" role="img" aria-label="Balance after each closed trade"></svg></section>
+      <section><h2>Which rules pay for themselves</h2><p>Closed trades. Net is what's left after charges.</p><div class="pd-t" id="pd-rules"></div></section>
+      <section><h2>Trade log</h2><ul class="pd-log" id="pd-log" tabindex="0"></ul></section>
+      <section><h2>Checks before every buy</h2><p>A stock must pass all three, or the desk tries the next strongest.</p><ul class="pd-checks" id="pd-checks"></ul></section>
+      <section><h2>Results coming up</h2><p id="pd-up-note"></p><div class="pd-t" id="pd-up"></div></section>
+      <details open><summary>Buys the checks blocked</summary><p id="pd-blocked-note"></p><ul class="pd-log" id="pd-blocked"></ul></details>
+      <details><summary>30-day replay of the same rules</summary><p>In each candle the low is tested before the high, so ties count as losses.</p><div class="pd-t" id="pd-replay"></div></details>
+      <details><summary>Does the resistance filter help?</summary><p>Skipped buys are followed as if they had been made, with the same exits and charges.</p><div class="pd-t" id="pd-cmp"></div><ul class="pd-log" id="pd-skip"></ul></details>
+    </div></div>`;
+  paperHands = PaperHands.mount($("paper-hands"), { onSelect: id => { paperFinger = id; if (last) renderPaper(last); } });
+  $("pd-pause").onclick = () => paperPause(!last.paper_desk.paused);
+  $("pd-close").onclick = () => paperCloseAll();
+  $("pd-filter").onchange = e => paperFilter(e.target.checked);
+  $("pd-preview").checked = paperPreview;
+  $("pd-preview").onchange = e => { paperPreview = e.target.checked; paperFinger = null; if (last) renderPaper(last); };
+  $("pd-rules").onclick = e => { const row = e.target.closest("tr[data-f]"); if (row) { paperFinger = row.dataset.f; renderPaper(last); } };
+}
+
+function renderPaper(s) {
+  const p = s.paper_desk;
+  if (!p || !p.fingers) return;
+  if (!$("pd")) buildPaper();
+  const fingers = paperPreview ? PaperHands.sample() : p.fingers;
+  if (!paperFinger) paperFinger = (fingers.find(f => f.pos) || fingers[0]).id;
+  const f = fingers.find(x => x.id === paperFinger), pos = f.pos, stocks = s.stocks || [], stale = stocks.filter(x => !x.fresh).length;
+  const put = (id, html) => { if ($(id)._html !== html) $(id).innerHTML = $(id)._html = html; };
+
+  $("pd-warn").textContent = [
+    p.loss_limit_hit && "Loss limit reached. New buys are blocked; stops and targets still work.",
+    p.paused && "You paused new buys. Stops and targets still work.",
+    stale && `No live price in the last minute for ${stale === stocks.length ? "any stock" : `${stale} of ${stocks.length} stocks`}. They won't be traded until prices return.`,
+  ].filter(Boolean).join(" ");
+  $("pd-sample").textContent = paperPreview ? "SAMPLE: the hands and the trade chart show made-up trades. Your balance, tables and log are real paper results." : "";
+  $("pd-bal").textContent = pdPlain(p.balance);
+  put("pd-kp", [["Today, net", pdRs(p.today), pdCls(p.today)], ["This month, net", pdRs(p.month), pdCls(p.month)], ["Charges paid", pdPlain(p.total_charges), ""], ["Cash", pdPlain(p.cash, 0), ""]]
+    .map(([a, b, c]) => `<div>${a}<b class="${c}">${b}</b></div>`).join(""));
+  $("pd-pause").textContent = p.paused ? "Resume new buys" : "Pause new buys"; $("pd-pause").setAttribute("aria-pressed", p.paused);
+  if (document.activeElement !== $("pd-filter")) $("pd-filter").checked = p.filter_enabled;
+
+  paperHands.update(fingers); paperHands.select(paperFinger);
+  $("pd-ct").textContent = pos ? `${f.id} holds ${pos.qty ? pos.qty + " " : ""}${pos.sym}` : `${f.id} has no open trade`;
+  $("pd-cs").textContent = pos ? `Bought at ${pdPlain(pos.entry)}, now ${pdPlain(pos.last)}. ${pdRs(pos.net)} after charges.${f.also?.length ? ` It also holds ${f.also.join(", ")}.` : ""}${pos.results ? ` Results are due on ${pdDay(pos.results)}, so the price may jump.` : ""}` : `It buys on: ${f.rule.charAt(0).toLowerCase() + f.rule.slice(1)}.`;
+  $("pd-chart").style.display = pos ? "" : "none";
+  if (pos) pdLine("pd-chart", [...pos.path, pos.last], [[pos.target, "Target", "var(--good)"], [pos.entry, "Bought", "var(--soft)"], [pos.stop, "Stop", "var(--bad)"]], "var(--ink)", "Bought", "Now");
+  const hist = p.balance_history || [];
+  $("pd-bs").textContent = hist.length ? "After each closed trade, with charges taken off." : "The chart starts after the first closed trade.";
+  $("pd-eq").style.display = hist.length ? "" : "none";
+  if (hist.length) pdLine("pd-eq", [p.capital, ...hist.map(h => h[1])], [[p.capital, "Start", "var(--soft)"]], "var(--hot)", "Start", hist[hist.length - 1][0].replace("T", " "));
+
+  const table = (first, rows) => `<table><thead><tr><th>${first}</th><th>Won</th><th>Gross</th><th>Charges</th><th>Net</th></tr></thead><tbody>${rows}</tbody></table>`;
+  const cells = r => `<td>${r.won}/${r.total}</td><td>${pdRs(r.gross, 0)}</td><td>${pdPlain(r.charges, 0)}</td><td class="${pdCls(r.net)}">${pdRs(r.net, 0)}</td>`;
+  const names = Object.fromEntries(p.fingers.map(x => [x.id, x.rule]));
+  put("pd-rules", table("Rule", Object.entries(p.rules).map(([k, r]) => `<tr data-f="${k}" class="${k === paperFinger ? "on" : ""}"><td>${k} ${pdEsc(names[k])}</td>${cells(r)}</tr>`).join("")));
+  put("pd-replay", table("Rule", Object.entries(p.replay || {}).map(([k, r]) => `<tr><td>${k} ${pdEsc(names[k])}</td>${cells(r)}</tr>`).join("")));
+  put("pd-cmp", table("Rule", Object.entries(p.filter_comparison || {}).flatMap(([k, d]) => [["with", d.with_filter], ["without", d.without_filter]].map(([n, r]) => `<tr><td>${k} ${n} filter</td>${cells(r)}</tr>`)).join("")));
+  const when = t => pdEsc(String(t).slice(5, 16).replace("T", " "));
+  const events = (p.trades || []).flatMap(t => [[t.opened, `${t.finger} bought ${t.qty} ${t.symbol}`, `at ${pdPlain(t.entry_price)}`, null],
+    ...(t.closed ? [[t.closed, `${t.finger} sold ${t.qty} ${t.symbol}`, `at ${pdPlain(t.exit_price)}, ${String(t.exit_reason).toLowerCase().replace(/-/g, " ")}`, t.net]] : [])]).sort((a, b) => a[0] < b[0] ? 1 : -1);
+  put("pd-log", events.map(([t, a, b, n]) => `<li><span>${when(t)}</span><div>${pdEsc(a)} <span>${pdEsc(b)}</span></div><b class="${n == null ? "" : pdCls(n)}">${n == null ? "" : pdRs(n)}</b></li>`).join("") || "<li><span></span><div>No paper trades yet</div></li>");
+  const c = p.checks;
+  if (c) {
+    const demo = "Off with mock prices.";
+    put("pd-checks", [
+      [c.results.on, "No results due", c.results.on ? `Blocks intraday buys on results day, and swing buys up to ${c.swing_days} trading days before. Dates from NSE, updated ${when(c.results.at)}.` : c.live ? `Not working: ${c.results.error || "waiting for NSE"}. It retries by itself.` : demo],
+      [c.flags.on, "Not on an NSE watch list", c.flags.on ? `NSE's list of ${pdDay(c.flags.file)}. ${Object.keys(c.flagged).length ? "Blocked now: " + Object.entries(c.flagged).map(([k, v]) => `${k} (${v.join(", ")})`).join("; ") + "." : "None of your stocks are on it."}` : c.live ? `Not working: ${c.flags.error || "waiting for NSE"}. It retries by itself.` : demo],
+      [c.turnover.on, "Trades enough", c.turnover.on ? `At least ₹${c.min_turnover_crore} crore a day on average. Measured for ${c.turnover.measured} of ${c.turnover.total} stocks.` : "Waiting for daily price history."],
+    ].map(([on, a, b]) => `<li><b class="${on ? "" : "off"}">${on ? "On" : "Off"}</b><div>${a}<span>${pdEsc(b)}</span></div></li>`).join(""));
+    $("pd-up-note").textContent = c.upcoming.length ? "Your stocks, next 30 days. More dates appear as companies announce them." : c.results.on ? "None of your stocks have announced a date in the next 30 days." : "No dates yet.";
+    put("pd-up", c.upcoming.length ? `<table><tbody>${c.upcoming.map(([d, k]) => `<tr><td>${pdEsc(k)}</td><td>${pdDay(d)}</td></tr>`).join("")}</tbody></table>` : "");
+    const blocked = (p.skipped || []).filter(t => t.kind === "check"), done = blocked.filter(t => t.net != null), sum = done.reduce((a, t) => a + t.net, 0);
+    $("pd-blocked-note").textContent = done.length ? `If the desk had bought these, the ${done.length} finished so far would have made ${pdRs(sum)} in total. A minus means the checks saved money.` : "Each one is followed as if it had been bought, so you can see whether the checks help.";
+    put("pd-blocked", blocked.slice(-20).reverse().map(t => `<li><span>${when(t.opened)}</span><div>${pdEsc(t.finger)} ${pdEsc(t.symbol)} <span>${pdEsc(t.reason)}</span></div><b class="${pdCls(t.net || 0)}">${t.net == null ? "open" : pdRs(t.net)}</b></li>`).join("") || "<li><span></span><div>None yet</div></li>");
+  }
+  put("pd-skip", (p.skipped || []).filter(t => t.kind !== "check").slice(-20).reverse().map(t => `<li><span>${when(t.opened)}</span><div>${pdEsc(t.finger)} skipped ${pdEsc(t.symbol)} <span>at ${pdPlain(t.entry_price)}</span></div><b class="${pdCls(t.net || 0)}">${t.net == null ? "open" : pdRs(t.net)}</b></li>`).join(""));
+}
+window.paperPause = async paused => { await paperAction("/api/paper/pause", { paused }); };
+window.paperCloseAll = async () => {
+  if (confirm("Close every open Paper Desk trade at the current bid? This cannot be undone.")) {
+    await paperAction("/api/paper/close-all");
+  }
+};
+window.paperFilter = async enabled => { await paperAction("/api/paper/filter", { enabled }); };
+
+function scannerChart(s, symbol) {
+  const svg = d3.select("#scanner-price-chart");
+  if (svg.empty()) return;
+  svg.selectAll("*").remove();
+  const bars = s.bars?.[symbol] || [], zones = s.levels?.[symbol] || [];
+  const forms = s.formations?.[symbol] || [], alerts = (s.alerts || []).filter(a => a.symbol === symbol && Number.isFinite(a.price));
+  const prices = [...bars.flatMap(b => [b.low, b.high]), ...zones.flatMap(z => [z.bottom, z.top]),
+    ...forms.flatMap(f => [f.trigger, f.invalid, f.target])].filter(Number.isFinite);
+  if (!prices.length) { svg.append("text").attr("x", 20).attr("y", 30).attr("fill", "var(--dim)").text("Waiting for candle history"); return; }
+  const min = d3.min(prices), max = d3.max(prices), pad = (max - min) * .08 || max * .01;
+  const x = d3.scaleLinear().domain([0, Math.max(1, bars.length - 1)]).range([46, 780]);
+  const y = d3.scaleLinear().domain([min - pad, max + pad]).range([205, 12]);
+  zones.forEach(z => svg.append("rect").attr("x", 46).attr("width", 734).attr("y", y(z.top))
+    .attr("height", Math.max(2, y(z.bottom) - y(z.top))).attr("fill", z.role === "support" ? UP : DN).attr("fill-opacity", .12));
+  if (bars.length > 1) svg.append("path").datum(bars).attr("fill", "none").attr("stroke", "#7cc4ff")
+    .attr("d", d3.line().x((_, i) => x(i)).y(d => y(d.close)));
+  forms.forEach(f => [f.trigger, f.invalid, f.target].forEach((value, i) => svg.append("line")
+    .attr("x1", 46).attr("x2", 780).attr("y1", y(value)).attr("y2", y(value))
+    .attr("stroke", [ "#f5c451", DN, UP ][i]).attr("stroke-dasharray", "4 3")));
+  alerts.forEach(a => svg.append("circle").attr("cx", x(Math.max(0, bars.length - 1 - alerts.indexOf(a))))
+    .attr("cy", y(a.price)).attr("r", 3).attr("fill", a.state === "hit" ? UP : DN));
+  zones.forEach(z => svg.append("text").attr("x", 48).attr("y", y(z.top) - 2).attr("fill", z.role === "support" ? UP : DN)
+    .attr("font-size", 8).text(`${z.role} ${z.score} · ${z.touches} touches`));
+}
+
+async function scannerPreference(body) {
+  const result = await api("/api/scanner/preferences", body);
+  if (last) renderScanner(last);
+  return result;
+}
+
+function renderScanner(s) {
+  const scan = s.scanner;
+  if (!scan) return;
+  const rows = scan.rows.filter(r => {
+    const level = r.nearest;
+    return (scannerFilters.market === "all" || r.market === scannerFilters.market) &&
+      (scannerFilters.timeframe === "all" || level?.timeframe === scannerFilters.timeframe) &&
+      (scannerFilters.type === "all" || (scan.alerts || []).some(a => a.symbol === r.symbol && a.type === scannerFilters.type));
+  });
+  const symbol = selectedScannerSymbol || rows[0]?.symbol;
+  const alerts = (scan.alerts || []).slice().reverse();
+  const html = `<div class="label">SCANNER · WATCH AND ALERT ONLY · NEVER TRADES</div>
+    ${scan.warnings?.map(w => `<div class="feature-warning">${w}</div>`).join("") || ""}
+    <div class="feature-box"><div class="row"><b>${scan.status}</b><span class="note">Last scan ${scan.last_scan || "—"} · ${scan.updating} symbols updating · history: ${s.history_status || "—"}</span></div>
+      <div class="feature-actions">
+        <label>Market <select id="scan-market" onchange="scannerFilters.market=this.value;renderScanner(last)"><option value="all">All</option><option value="NSE">NSE</option><option value="MCX">MCX</option></select></label>
+        <label>Timeframe <select onchange="scannerFilters.timeframe=this.value;renderScanner(last)"><option value="all">All</option><option value="D">Daily</option><option value="15min">15-minute</option></select></label>
+        <label>Alert <select onchange="scannerFilters.type=this.value;renderScanner(last)"><option value="all">All alerts</option><option>approaching</option><option>touched</option><option>broken</option><option>broken_retested</option><option>formation_forming</option><option>formation_confirmed</option></select></label>
+      </div>
+      <div class="table-scroll"><table class="feature-table"><thead><tr><th>Symbol</th><th>Price</th><th>Nearest level</th><th>Distance % / ATR</th><th>Score</th><th>Formation</th><th>Manage</th></tr></thead><tbody>
+      ${rows.map(r => `<tr class="scanner-row" onclick="selectScanner('${r.symbol}')"><td>${r.symbol}${!r.fresh ? " · STALE" : ""}</td><td>${fmt(r.price)}</td>
+        <td>${r.nearest ? `${r.nearest.role} ${fmt(r.nearest.bottom)}–${fmt(r.nearest.top)} (${r.nearest.timeframe})` : "—"}</td>
+        <td>${r.distance_pct ?? "—"}% / ${r.distance_atr ?? "—"} ATR</td><td>${r.nearest?.score ?? "—"}</td><td>${r.formation || "—"}</td>
+        <td><button onclick="event.stopPropagation();scannerPreference({symbol:'${r.symbol}',action:'mute',value:true})">Mute</button>
+        <button onclick="event.stopPropagation();scannerSnooze('${r.symbol}')">Snooze</button></td></tr>`).join("")}
+      </tbody></table></div>
+    </div>
+    <div class="feature-box"><h3>${symbol || "SELECT A SYMBOL"} · CANDLES, ZONES, FORMATION LINES, ALERT MARKERS</h3>
+      <svg id="scanner-price-chart" class="scanner-chart" viewBox="0 0 800 230" preserveAspectRatio="none"></svg>
+      ${symbol ? (scan.levels?.[symbol] || []).map(z => `<div class="note">${z.timeframe} ${z.role} ${fmt(z.bottom)}–${fmt(z.top)} · score ${z.score} (${Object.entries(z.score_parts).map(([k,v])=>`${k} ${v}`).join(", ")}) · ${z.touches} touches
+        <button onclick="scannerPreference({symbol:'${symbol}',action:'pin',value:'${z.id}'})">Pin</button>
+        <button onclick="scannerPreference({symbol:'${symbol}',action:'hide',value:'${z.id}'})">Hide</button></div>`).join("") : ""}
+      ${symbol ? Object.entries(scan.references?.[symbol] || {}).map(([name,value]) => `<div class="note">${name.replace("_"," ").toUpperCase()} · ${fmt(value)}</div>`).join("") : ""}
+      <div class="feature-actions"><input id="manual-low" type="number" placeholder="Manual low"><input id="manual-high" type="number" placeholder="Manual high">
+       <button onclick="addManualLevel('${symbol || ""}')">Add manual level</button></div>
+      <div class="note">Formations are deterministic swing-based patterns, not advice. Rules: ${Object.entries(PATTERN_NAMES).map(([k,v])=>`${k}: ${v}`).join(" · ")}</div>
+    </div>
+    <div class="feature-box"><h3>ALERT HISTORY · IN-APP ALERTS · HIT RATE</h3>
+      <div class="feature-grid">${Object.entries(scan.scorecard || {}).map(([k,v]) => `<div class="feature-box"><b>${k}</b><div class="note">${v.label || `${v.hit_rate}% hit · n=${v.sample}`}<br>random entry n=${v.random_sample} · ${v.random_hit_rate ?? "too few to judge"}</div></div>`).join("")}</div>
+      ${alerts.map(a => `<div class="feature-alert">${a.timestamp} · <b>${a.symbol}</b> ${a.type} ${a.timeframe} · price ${fmt(a.price)} · level ${fmt(a.bottom)}–${fmt(a.top)} · score ${a.score} · ${a.state}
+       <button onclick="scannerPreference({symbol:'${a.symbol}',action:'mute',value:${scan.muted?.includes(a.symbol) ? "false" : "true"}})">${scan.muted?.includes(a.symbol) ? "Unmute symbol" : "Mute symbol"}</button>
+       <button onclick="scannerSnooze('${a.symbol}')">Snooze 1h</button></div>`).join("")}
+    </div>`;
+  $("feature-screen").innerHTML = html;
+  $("scan-market").value = scannerFilters.market;
+  const tf = $("feature-screen").querySelectorAll('select')[1]; if (tf) tf.value = scannerFilters.timeframe;
+  const ty = $("feature-screen").querySelectorAll('select')[2]; if (ty) ty.value = scannerFilters.type;
+  if (symbol) {
+    selectedScannerSymbol = symbol;
+    scannerChart(scan, symbol);
+  }
+}
+const PATTERN_NAMES = { double_top: "two highs", double_bottom: "two lows", ascending_triangle: "flat highs/rising lows",
+  descending_triangle: "flat lows/falling highs", symmetrical_triangle: "converging swings", bull_flag: "rise and contained pullback",
+  bear_flag: "fall and contained bounce", range: "horizontal boundaries", head_and_shoulders: "three highs with a head",
+  inverse_head_and_shoulders: "three lows with an inverse head" };
+window.selectScanner = symbol => { selectedScannerSymbol = symbol; if (last) renderScanner(last); };
+window.scannerSnooze = async symbol => { await scannerPreference({ symbol, action: "snooze", value: 3600000 }); };
+window.addManualLevel = async symbol => {
+  const bottom = Number($("manual-low").value), top = Number($("manual-high").value);
+  await scannerPreference({ symbol, action: "add", value: { bottom, top, timeframe: scannerFilters.timeframe === "all" ? "D" : scannerFilters.timeframe } });
+};
+
+function renderFeature(s) {
+  if (ACTIVE_FEATURE === "paper") renderPaper(s);
+  if (ACTIVE_FEATURE === "scanner") renderScanner(s);
 }
 
 // --- websocket with auto-reconnect ---
