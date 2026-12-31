@@ -11,6 +11,16 @@ logs/
 data/signal_journal.jsonl
 data/prevday.csv
 data/daily/
+data/daily_history.json
+data/index_history.json
 
 .DS_Store
 .pytest_cache/
+
+# written by the app while it runs
+data/paper_desk.json
+data/scanner_state.json
+data/buy_checks.json
+data/live_safety.json
+data/universe.csv.bak
+.backup-before-*/
