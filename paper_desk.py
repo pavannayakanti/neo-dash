@@ -9,6 +9,9 @@ from pathlib import Path
 
 import clock
 from charges import ChargeModel
+import smart_algos as smart
+import swing_compare
+import index_timing
 
 FINGERS = {
     "L1": ("Intraday", "5-minute close above the first 15-minute high"),
@@ -181,7 +184,14 @@ class PaperDesk:
         self.max_trades_per_rule = int(_number("PAPER_MAX_TRADES_PER_RULE", 2))
         self.filter_enabled = os.getenv("PAPER_RESISTANCE_FILTER", "0") == "1"
         self.state = state
+        self.algos = {name: on for name, (_, on) in smart.ALGOS.items()}
         self.checks = checks                    # buy_checks.BuyChecks, or None to buy without checks
+        self.intraday_enabled = True
+        self.old_bars = {}                      # older daily bars, used only by the NIFTYBEES comparison
+        self.index_bars = []                    # long NIFTYBEES history for the monthly test
+        self.index_problem = None
+        self._timing = {"ready": False, "why": "NIFTYBEES history hasn't loaded yet."}
+        self._compare = {"ready": False, "why": "Price history hasn't loaded yet."}
         self.costs = ChargeModel({
             "brk_delivery_pct": _number("PAPER_BROKERAGE_DELIVERY_PCT", 0.20),
             "brk_intraday_flat": _number("PAPER_BROKERAGE_INTRADAY_FLAT", 10),
@@ -210,6 +220,7 @@ class PaperDesk:
         self._swing_checked = set()
         self.resistance_zones = {}
         self._replay_cache = replay_summary(self.bars, self.daily_bars)
+        self._replay_compare = None
         self._load()
 
     def _load(self):
@@ -223,6 +234,14 @@ class PaperDesk:
             self.paused = bool(saved.get("paused", False))
             self.filter_enabled = bool(saved.get("filter_enabled", self.filter_enabled))
             self._swing_checked = set(saved.get("swing_checked", []))
+            self.algos.update({k: bool(v) for k, v in saved.get("algos", {}).items() if k in self.algos})
+            if "intraday_enabled" in saved:
+                self.intraday_enabled = bool(saved["intraday_enabled"])
+            else:
+                # Accounts from before 31 Dec 2026 move once to swing-only with the smart layer off,
+                # because both lost money on past prices. The page's switches turn them back on.
+                self.intraday_enabled = False
+                self.algos = dict.fromkeys(self.algos, False)
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise RuntimeError(f"Unable to restore Paper Desk account from {self.path}") from exc
 
@@ -230,7 +249,8 @@ class PaperDesk:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         payload = {"cash": self.cash, "trades": self.trades, "skipped": self.skipped,
                    "paused": self.paused, "filter_enabled": self.filter_enabled,
-                   "swing_checked": sorted(self._swing_checked)}
+                   "swing_checked": sorted(self._swing_checked), "algos": self.algos,
+                   "intraday_enabled": self.intraday_enabled}
         fd, tmp = tempfile.mkstemp(prefix=".paper-desk-", dir=self.path.parent)
         try:
             with os.fdopen(fd, "w") as stream:
@@ -249,7 +269,62 @@ class PaperDesk:
             self.refresh_replay()
 
     def refresh_replay(self):
-        self._replay_cache = replay_summary(self.bars, self.daily_bars)
+        """Slow with full history, so the app runs it in a thread. Works on copies."""
+        bars = {s: list(b) for s, b in self.bars.items()}
+        daily = {s: list(b) for s, b in self.daily_bars.items()}
+        plain, clever = replay_rules(bars, daily), replay_rules(bars, daily, clever=True)
+        self._replay_cache = _by_finger(plain)
+        self._replay_compare = {label: {name: _trade_stats([{**t, "status": "CLOSED"} for t in rows if t["finger"][0] == side])
+                                        for name, rows in (("plain", plain), ("smart", clever))}
+                                for label, side in (("Intraday", "L"), ("Swing", "R"))}
+
+    def refresh_compare(self):
+        """Swing rules against holding NIFTYBEES. Slow, so the app runs it in a thread."""
+        daily = {s: swing_compare.merge_bars(self.old_bars.get(s, []), list(b)) for s, b in self.daily_bars.items()}
+        low = ChargeModel({**vars(self.costs), "brk_delivery_pct": 0, "dp_charge": 13.5})
+        etfs = {s for s, i in self.universe.items() if "ETF" in (i.sector or "")}
+        self._compare = swing_compare.compare(
+            daily, _daily_signals, self.costs, low, self.initial_capital, self.trade_value, self.slippage, skip=etfs,
+            stop_pct=self.swing_stop_pct, target_pct=self.swing_target_pct)
+
+    def refresh_timing(self):
+        """Hold NIFTYBEES or cash, decided monthly. For information only; the desk never trades it."""
+        hold = swing_compare.HOLD
+        prices = swing_compare.merge_bars(self.old_bars.get(hold, []), list(self.daily_bars.get(hold, [])))
+        if not self.index_bars:
+            self._timing = {"ready": False, "why": self.index_problem or "Loading NIFTYBEES's long history."}
+        elif not index_timing.agrees(self.index_bars, prices):
+            self._timing = {"ready": False, "why": "The fund values couldn't be checked against Kotak's NIFTYBEES prices, so the test wasn't run."}
+        else:
+            self._timing = index_timing.study(self.index_bars, self.costs, self.initial_capital, self.slippage)
+
+    def set_algo(self, name, enabled):
+        if name == "intraday":
+            self.intraday_enabled = bool(enabled)
+            self._save()
+            return
+        if name not in self.algos:
+            raise ValueError("Unknown algorithm")
+        self.algos[name] = bool(enabled)
+        self._save()
+
+    def mood(self):
+        """Market mood from live prices. ETFs are left out because they repeat the stocks inside them."""
+        return smart.market_mood([q["pct"] for s, q in self.prices.items()
+                                  if q.get("fresh") and "ETF" not in (self.universe[s].sector or "")])
+
+    def _held_back(self, finger):
+        """Why this rule can't buy now: (kind, text) or None."""
+        if finger[0] == "L" and not self.intraday_enabled:
+            return "intraday", "intraday buying is switched off"
+        if self.algos["mood"]:
+            m = self.mood()
+            if finger not in smart.ALLOWED[m["mood"]]:
+                return "mood", f'market {m["mood"].lower()}, {m["up"]} of {m["total"]} stocks up'
+        if self.algos["bench"] and smart.benched(self._replay_cache.get(finger, {})):
+            r = self._replay_cache[finger]
+            return "bench", f'rule lost ₹{-r["net"]:,.0f} over {r["total"]} replay trades'
+        return None
 
     def set_resistance_zones(self, zones):
         self.resistance_zones = zones
@@ -261,14 +336,15 @@ class PaperDesk:
             if older_than is None or _age(quote["timestamp"], now) > older_than:
                 quote["fresh"] = False
 
-    def finish_session(self, session_date):
+    def finish_session(self, session_date, replay=True):
         for symbol, bar in list(self._building.items()):
             if bar["date"] == session_date:
                 self._finish_bar(symbol, bar)
                 self._building.pop(symbol, None)
         for symbol in self.universe:
             self._finish_daily(symbol, session_date)
-        self.refresh_replay()
+        if replay:
+            self.refresh_replay()
 
     def _finish_daily(self, symbol, session_date):
         bars = [b for b in self.bars[symbol] if b["date"] == session_date]
@@ -325,16 +401,22 @@ class PaperDesk:
         held = {t["symbol"] for t in self.trades if t["status"] == "OPEN"}
         blocked = None
         chosen = None
+        hold = self._held_back(finger) if finger else None
         for _, symbol, quote in sorted(options, key=lambda x: x[0], reverse=True):
             if symbol in held or quote["ask"] * (1 + self.slippage) > self.trade_value:
                 continue
+            if product and self._levels(symbol, quote, product)["qty"] < 1:
+                continue                        # one share would risk more than a trade is allowed to lose
             why = self.checks.reasons(symbol, product, _date(quote["date"]), self.daily_bars[symbol]) \
                 if self.checks and finger else []
+            if hold and not why:                # follow what the rule would have bought, then stop
+                self._note_blocked(finger, product, symbol, quote, [hold[1]], hold[0])
+                break
             if not why:
                 chosen = symbol, quote
                 break
             blocked = blocked or (symbol, quote, why)
-        if blocked:                             # the one we would have bought: follow it to see if the check helped
+        if blocked and not hold:                       # the one we would have bought: follow it to see if the check helped
             self._note_blocked(finger, product, *blocked)
         return chosen
 
@@ -344,22 +426,32 @@ class PaperDesk:
         count = sum(t["finger"] == finger and t["opened"][:10] == day for t in self.trades)
         return product != "MIS" or count < self.max_trades_per_rule
 
-    def _note_blocked(self, finger, product, symbol, quote, why):
+    def _note_blocked(self, finger, product, symbol, quote, why, kind="check"):
         day = quote["date"]
         seen = any(t["finger"] == finger and t["symbol"] == symbol and t["opened"][:10] == day for t in self.skipped)
         if not seen and self._can_enter(finger, product, day):
-            entry, stop, target = self._levels(quote, product)
-            self._skip(finger, symbol, quote, product, entry, stop, target, "; ".join(why), "check")
+            self._skip(finger, symbol, quote, product, self._levels(symbol, quote, product), "; ".join(why), kind)
 
-    def _levels(self, quote, product):
+    def _levels(self, symbol, quote, product):
+        """Entry, stop, target and quantity, and how they were set."""
         entry = round(quote["ask"] * (1 + self.slippage), 4)
         stop_pct, target_pct = ((self.intraday_stop_pct, self.intraday_target_pct)
                                 if product == "MIS" else (self.swing_stop_pct, self.swing_target_pct))
-        return entry, entry * (1 - stop_pct / 100), entry * (1 + target_pct / 100)
+        budget, move = self.trade_value, None
+        if self.algos["stops"]:
+            bars = self.bars if product == "MIS" else self.daily_bars
+            found = smart.adaptive_levels(product, bars.get(symbol, []))
+            if found:
+                allowed_loss = self.trade_value * stop_pct / 100       # never risk more than the fixed settings did
+                stop_pct, target_pct, move = found
+                budget = min(self.trade_value, allowed_loss / (stop_pct / 100))
+        return {"entry": entry, "stop": entry * (1 - stop_pct / 100), "target": entry * (1 + target_pct / 100),
+                "qty": math.floor(budget / entry), "stop_pct": round(stop_pct, 2), "target_pct": round(target_pct, 2),
+                "move": None if move is None else round(move, 2)}
 
-    def _skip(self, finger, symbol, quote, product, entry, stop, target, reason, kind):
+    def _skip(self, finger, symbol, quote, product, plan, reason, kind):
         """Follow a trade we didn't make, with the same exits and charges."""
-        qty = math.floor(self.trade_value / entry)
+        entry, stop, target, qty = plan["entry"], plan["stop"], plan["target"], plan["qty"]
         if qty < 1:
             return
         product_kind = "intraday" if product == "MIS" else "delivery"
@@ -368,7 +460,39 @@ class PaperDesk:
                              "opened": quote["timestamp"], "entry": entry, "entry_price": entry,
                              "stop": round(stop, 4), "target": round(target, 4), "qty": qty,
                              "entry_fees": entry_fees, "charges": entry_fees, "status": "OPEN",
-                             "reason": reason, "kind": kind})
+                             "first_stop": round(stop, 4), "trail": self.algos["trail"], "reason": reason, "kind": kind})
+        self._save()
+
+    def _why(self, finger, plan, product):
+        """The decision in plain words, saved with the trade so the page can show which algorithms acted."""
+        m, steps = self.mood(), [["rule", f"{FINGERS[finger][1]}."]]
+        if self.algos["mood"]:
+            steps.append(["mood", f'{m["mood"]}: {m["up"]} of {m["total"]} stocks up, so this rule may buy.' if m["mood"] != smart.UNKNOWN
+                          else f'Not judged: only {m["total"]} stocks had live prices, so all rules could buy.'])
+        if self.algos["stops"]:
+            bar = "5 minutes" if product == "MIS" else "day"
+            steps.append(["stops", f'It usually moves {plan["move"]}% every {bar}, so the stop is {plan["stop_pct"]}% away and the target {plan["target_pct"]}%.'
+                          if plan["move"] else f'Not enough history, so the usual {plan["stop_pct"]}% stop and {plan["target_pct"]}% target apply.'])
+        if self.checks:
+            steps.append(["checks", "Passed every buy check that was on."])
+        return steps
+
+    def _trail(self, trade, quote):
+        """Move the stop up as the trade gains. Used for real paper trades and the ones we only follow."""
+        if not trade.get("trail") or quote["bid"] <= trade.get("best", trade["entry_price"]):
+            return
+        trade["best"] = quote["bid"]
+        first = trade["first_stop"]
+        kind = "intraday" if trade["product"] == "MIS" else "delivery"
+        fees = trade["entry_fees"] + self.costs.leg("cash", trade["product"], "S", trade["entry_price"] * trade["qty"], kind)["total"]
+        new = round(smart.trailed_stop(trade["entry_price"], first, trade["stop"], quote["bid"], fees / trade["qty"]), 4)
+        # small steps are skipped so the account file isn't rewritten on every tick
+        if new - trade["stop"] < (trade["entry_price"] - first) * .1:
+            return
+        trade["stop"] = new
+        if "why" in trade:
+            trade["moves"] = trade.get("moves", 0) + 1
+            trade["moved_at"] = quote["timestamp"]
         self._save()
 
     def _make_bar(self, symbol, q, cumulative_volume):
@@ -446,11 +570,13 @@ class PaperDesk:
                 continue
             bid = q["bid"]
             if bid <= t["stop"]:
-                self._close(t, q, "STOP")
+                self._close(t, q, "TRAILING-STOP" if t["stop"] > t.get("first_stop", t["stop"]) else "STOP")
             elif bid >= t["target"]:
                 self._close(t, q, "TARGET")
             elif t["product"] == "CNC" and _trading_sessions(opened, today) >= 15:
                 self._close(t, q, "15-SESSION-EXIT")
+            else:
+                self._trail(t, q)
         for t in self.skipped:
             if t["status"] != "OPEN" or t["symbol"] != q["symbol"]:
                 continue
@@ -467,6 +593,8 @@ class PaperDesk:
                 self._close_skipped(t, q, "TARGET")
             elif t["product"] == "CNC" and _trading_sessions(opened, today) >= 15:
                 self._close_skipped(t, q, "15-SESSION-EXIT")
+            else:
+                self._trail(t, q)
 
     def _close(self, trade, quote, reason):
         exit_price = round(float(quote["bid"]) * (1 - self.slippage), 4)
@@ -494,7 +622,8 @@ class PaperDesk:
 
     def _evaluate_intraday(self, day, bar_time):
         completed_time = _time(bar_time)
-        if completed_time < dtime(9, 30) or completed_time >= dtime(14, 15) or self.paused:
+        if completed_time < dtime(9, 30) or completed_time >= dtime(14, 15) or self.paused \
+                or not self.intraday_enabled:
             return
         quote_by_sym = self.prices
         candidates = {}
@@ -553,11 +682,12 @@ class PaperDesk:
         count = sum(t["finger"] == finger and t["opened"][:10] == day for t in self.trades)
         if product == "MIS" and count >= self.max_trades_per_rule:
             return
-        entry, stop, target = self._levels(quote, product)
+        plan = self._levels(symbol, quote, product)
+        entry, stop, target = plan["entry"], plan["stop"], plan["target"]
         if self.filter_enabled and self._blocked_by_resistance(symbol, entry, target):
-            self._skip(finger, symbol, quote, product, entry, stop, target, "resistance-zone filter", "resistance")
+            self._skip(finger, symbol, quote, product, plan, "resistance-zone filter", "resistance")
             return
-        qty = min(math.floor(self.trade_value / entry), math.floor(self.cash / entry))
+        qty = min(plan["qty"], math.floor(self.cash / entry))
         if qty < 1:
             return
         entry_fee = self.costs.leg("cash", product, "B", entry * qty,
@@ -572,7 +702,10 @@ class PaperDesk:
         self.trades.append({"id": uuid.uuid4().hex[:12], "finger": finger, "symbol": symbol,
                             "product": product, "qty": qty, "opened": quote["timestamp"],
                             "entry_price": entry, "stop": round(stop, 4), "target": round(target, 4),
-                            "entry_fees": entry_fee, "charges": entry_fee, "status": "OPEN"})
+                            "entry_fees": entry_fee, "charges": entry_fee, "status": "OPEN",
+                            "first_stop": round(stop, 4), "trail": self.algos["trail"],
+                            "algos": [k for k, on in self.algos.items() if on],
+                            "why": self._why(finger, plan, product)})
         self._save()
 
     def _blocked_by_resistance(self, symbol, price, target):
@@ -594,6 +727,7 @@ class PaperDesk:
     def finger_views(self):
         """The ten fingers in the shape static/paper-hands.js draws, newest open trade first."""
         views = []
+        any_live = any(q.get("fresh") for q in self.prices.values())
         for finger, (_, rule) in FINGERS.items():
             held = [t for t in self.trades if t["finger"] == finger and t["status"] == "OPEN"]
             pos, note = None, "waiting"
@@ -611,12 +745,19 @@ class PaperDesk:
                        "entry": t["entry_price"], "last": last, "stop": t["stop"], "target": t["target"],
                        "net": round((exit_price - t["entry_price"]) * t["qty"] - t["entry_fees"] - fee, 2),
                        "path": [t["entry_price"]] + path, "fresh": bool(q.get("fresh")),
+                       "why": t.get("why"), "algos": t.get("algos", []), "first_stop": t.get("first_stop", t["stop"]),
+                       "trail": bool(t.get("trail")), "moves": t.get("moves", 0), "moved_at": t.get("moved_at"),
                        "results": due.isoformat() if due and (due - clock.now().date()).days <= 21 else None}
             elif self.paused:
                 note = "paused"
-            elif not any(q.get("fresh") for q in self.prices.values()):
+            elif not any_live:
                 note = "no prices"
-            views.append({"id": finger, "rule": rule, "note": note, "pos": pos,
+            hold = self._held_back(finger) if any_live or finger[0] == "L" else None
+            if hold and hold[0] == "intraday" and not pos:
+                note = "off"
+            if hold and note == "waiting":
+                note = "held back"
+            views.append({"id": finger, "rule": rule, "short": smart.SHORT[finger], "hold": hold and hold[1], "note": note, "pos": pos,
                           "also": [t["symbol"] for t in held[:-1]]})
         return views
 
@@ -649,12 +790,21 @@ class PaperDesk:
         filter_comparison = {}
         for finger in FINGERS:
             with_filter = [t for t in self.trades if t["finger"] == finger]
-            without_filter = with_filter + [t for t in self.skipped if t["finger"] == finger and t.get("kind") != "check"]
+            without_filter = with_filter + [t for t in self.skipped if t["finger"] == finger and t.get("kind", "resistance") == "resistance"]
             filter_comparison[finger] = {
                 "with_filter": _trade_stats(with_filter),
                 "without_filter": _trade_stats(without_filter),
             }
-        return {"checks": self.checks.summary(self.daily_bars) if self.checks else None,
+        helped = {}
+        for kind in ("mood", "bench", "check"):
+            rows = [t for t in self.skipped if t.get("kind") == kind]
+            done = [t for t in rows if t["status"] == "CLOSED"]
+            helped[kind] = {"count": len(rows), "done": len(done), "net": round(sum(t["net"] for t in done), 2)}
+        return {"intraday_enabled": self.intraday_enabled, "compare": self._compare, "timing": self._timing,
+                "smart": {"algos": [{"id": k, "name": name, "on": self.algos[k]} for k, (name, _) in smart.ALGOS.items()],
+                          "mood": self.mood(), "helped": helped, "compare": self._replay_compare,
+                          "benched": [f for f in FINGERS if smart.benched(self._replay_cache.get(f, {}))]},
+                "checks": self.checks.summary(self.daily_bars) if self.checks else None,
                 "label": "Paper trades", "capital": self.initial_capital, "cash": round(self.cash, 2),
                 "balance": round(self.cash + open_value, 2), "net_liquidation": round(self.cash + open_value, 2),
                 "today": daily, "month": monthly, "total_charges": round(charges, 2),
@@ -676,8 +826,10 @@ def _trade_stats(rows):
 
 
 def replay_rules(bars_by_symbol, daily_bars=None, initial_capital=50000,
-                 trade_value=5000, slippage_pct=0.03):
+                 trade_value=5000, slippage_pct=0.03, clever=False):
     """Causal bar replay: signals use the close; fills begin no earlier than the next bar.
+
+    clever=True adds the smart layer: market mood, adaptive stop and size, and trailing stop.
 
     If stop and target occur in one candle, stop wins because its low is tested first.
     """
@@ -690,8 +842,32 @@ def replay_rules(bars_by_symbol, daily_bars=None, initial_capital=50000,
         "stamp": {"delivery": 0.015, "intraday": 0.003, "futures": 0.002},
         "sebi_per_cr": 10, "gst": 0.18,
     })
-    for symbol, source in bars_by_symbol.items():
-        bars = sorted((dict(b) for b in source), key=lambda x: (x["date"], x.get("time", "")))
+    in_order = lambda rows: sorted((dict(b) for b in rows), key=lambda x: (x["date"], x.get("time", "")))
+    bars_by_symbol = {s: in_order(b) for s, b in bars_by_symbol.items()}
+    daily_bars = {s: in_order(b) for s, b in (daily_bars or {}).items()}
+    moods = (smart.replay_moods(bars_by_symbol), smart.replay_moods(daily_bars)) if clever else ({}, {})
+
+    def allowed(finger, bar, which):
+        return finger in smart.ALLOWED[moods[which].get(smart.bar_key(bar), smart.UNKNOWN)]
+
+    def plan(entry, product, history, stop_pct, target_pct):
+        budget = trade_value
+        found = smart.adaptive_levels(product, history) if clever else None
+        if found:
+            allowed_loss = trade_value * stop_pct / 100
+            stop_pct, target_pct, _ = found
+            budget = min(trade_value, allowed_loss / (stop_pct / 100))
+        return math.floor(budget / entry), entry * (1 - stop_pct / 100), entry * (1 + target_pct / 100)
+
+    def trail(trade, bar, product):
+        """After the bar: its high can only raise the stop for later bars."""
+        if clever and bar["high"] > trade.get("best", trade["entry"]):
+            trade["best"] = bar["high"]
+            value = trade["entry"] * trade["qty"]
+            fees = costs.leg("cash", product, "B", value)["total"] + costs.leg("cash", product, "S", value)["total"]
+            trade["stop"] = smart.trailed_stop(trade["entry"], trade["first_stop"], trade["stop"], bar["high"], fees / trade["qty"])
+
+    for symbol, bars in bars_by_symbol.items():
         opened, history, daily_count = None, [], {}
         for i, bar in enumerate(bars):
             if opened:
@@ -721,24 +897,27 @@ def replay_rules(bars_by_symbol, daily_bars=None, initial_capital=50000,
                                    "net": round(gross - entry_fee - exit_fee, 2)})
                     trades.append(opened)
                     opened = None
+                else:
+                    trail(opened, bar, "MIS")
             history.append(bar)
+            del history[:-160]                  # two sessions: more than any intraday rule looks back
             if opened or i + 1 >= len(bars) or _time(bar.get("time")) >= dtime(14, 15):
                 continue
-            signals = [finger for finger in ("L1", "L2", "L3", "L4", "L5") if _bar_signal(finger, history)]
+            signals = [finger for finger in ("L1", "L2", "L3", "L4", "L5")
+                       if (not clever or allowed(finger, bar, 0)) and _bar_signal(finger, history)]
             finger = next((f for f in signals if daily_count.get((f, bar["date"]), 0) < 2), None)
             if not finger:
                 continue
             fill_bar = bars[i + 1]
             entry = fill_bar["open"] * (1 + slippage)
-            qty = math.floor(trade_value / entry)
+            qty, stop, target = plan(entry, "MIS", history, 0.7, 1.4)
             if qty < 1:
                 continue
             opened = {"finger": finger, "symbol": symbol, "date": fill_bar["date"],
                       "entry_time": fill_bar.get("time", fill_bar["date"]), "entry": entry, "qty": qty,
-                      "stop": entry * 0.993, "target": entry * 1.014}
+                      "stop": stop, "first_stop": stop, "target": target}
             daily_count[(finger, bar["date"])] = daily_count.get((finger, bar["date"]), 0) + 1
-    for symbol, source in (daily_bars or {}).items():
-        bars = sorted((dict(b) for b in source), key=lambda x: (x["date"], x.get("time", "")))
+    for symbol, bars in daily_bars.items():
         opened, history = None, []
         for i, bar in enumerate(bars):
             if opened:
@@ -763,27 +942,32 @@ def replay_rules(bars_by_symbol, daily_bars=None, initial_capital=50000,
                                    "net": round(gross - entry_fee - exit_fee, 2)})
                     trades.append(opened)
                     opened = None
+                else:
+                    trail(opened, bar, "CNC")
             history.append(bar)
             if opened or i + 1 >= len(bars):
                 continue
             signals = [finger for finger in ("R1", "R2", "R3", "R4", "R5")
-                       if _daily_signals(finger, history)]
+                       if (not clever or allowed(finger, bar, 1)) and _daily_signals(finger, history)]
             finger = signals[0] if signals else None
             if not finger:
                 continue
             fill = bars[i + 1]
             entry = fill["open"] * (1 + slippage)
-            qty = math.floor(trade_value / entry)
+            qty, stop, target = plan(entry, "CNC", history, 5, 10)
             if qty < 1:
                 continue
             opened = {"finger": finger, "symbol": symbol, "date": fill["date"],
                       "entry_time": fill.get("time", fill["date"]), "entry": entry, "qty": qty,
-                      "stop": entry * .95, "target": entry * 1.10, "entry_index": i + 1}
+                      "stop": stop, "first_stop": stop, "target": target, "entry_index": i + 1}
     return trades
 
 
 def replay_summary(bars_by_symbol, daily_bars=None):
-    trades = replay_rules(bars_by_symbol, daily_bars)
+    return _by_finger(replay_rules(bars_by_symbol, daily_bars))
+
+
+def _by_finger(trades):
     output = {}
     for finger in FINGERS:
         rows = [t for t in trades if t["finger"] == finger]

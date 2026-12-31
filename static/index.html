@@ -154,6 +154,14 @@
   .pd td, .pd th { padding: 8px 6px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; } .pd th { color: var(--soft); font-weight: 400; } .pd td:first-child, .pd th:first-child { text-align: left; white-space: normal; }
   .pd tr[data-f] { cursor: pointer; } .pd tr.on td:first-child { color: var(--hot); }
   .pd-log { max-height: 440px; overflow: auto; margin: 6px 0 0; padding: 0; list-style: none; font-size: 14px; } .pd-log li { display: grid; grid-template-columns: 92px 1fr auto; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--line); } .pd-log span { color: var(--soft); }
+  .pd-smart { background: #113640; border-top: 1px solid var(--line); } .pd-smart .pd-in { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); gap: 16px 36px; }
+  .pd-mood { font-size: clamp(24px, 3.4vw, 34px); line-height: 1.1; font-weight: 600; } .pd-meter { height: 10px; margin: 10px 0 8px; border-radius: 5px; background: var(--bad); overflow: hidden; } .pd-meter i { display: block; height: 100%; background: var(--good); }
+  .pd-rl { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; font-size: 14px; } .pd-rl span { padding: 2px 8px; border-radius: 5px; border: 1px solid var(--good); } .pd-rl .no { border: 1px dashed var(--line); color: var(--soft); text-decoration: line-through; }
+  #pd-algos { list-style: none; margin: 0; padding: 0; } #pd-algos li { display: grid; grid-template-columns: 58px minmax(0, 1fr); gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 15px; } #pd-algos li:last-child { border: 0; } #pd-algos span { display: block; color: var(--soft); font-size: 14px; }
+  #pd-algos button { align-self: start; min-height: 40px; font: inherit; font-weight: 600; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: var(--soft); cursor: pointer; } #pd-algos button[aria-checked=true] { background: var(--good); color: #06251a; border-color: var(--good); }
+  .pd-why { list-style: none; margin: 10px 0 0; padding: 0; font-size: 14px; } .pd-why li { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 10px; padding: 7px 0; border-top: 1px solid var(--line); } .pd-why b { color: var(--hot); }
+  .pd-grid .wide { grid-column: 1 / -1; } @media (max-width: 860px) { .pd-smart .pd-in { grid-template-columns: minmax(0, 1fr); } }
+  .pd-vs { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px 28px; margin: 12px 0 4px; font-size: 14px; color: var(--soft); } .pd-vs:empty { display: none; } .pd-vs b { display: block; font-size: 28px; line-height: 1.2; color: var(--ink); font-variant-numeric: tabular-nums; } .pd-vs b.good { color: var(--good); } .pd-vs b.bad { color: var(--bad); }
   .pd-checks { list-style: none; margin: 6px 0 0; padding: 0; } .pd-checks li { display: grid; grid-template-columns: 46px 1fr; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); font-size: 14px; } .pd-checks b { align-self: start; text-align: center; border-radius: 5px; padding: 1px 0; background: var(--good); color: #06251a; } .pd-checks .off { background: var(--bad); color: #2c0a03; } .pd-checks span { display: block; color: var(--soft); }
   .pd details { grid-column: 1 / -1; border-top: 1px solid var(--line); padding-top: 12px; } .pd summary { cursor: pointer; font-size: 17px; font-weight: 600; }
   @media (max-width: 860px) { .pd-grid { grid-template-columns: minmax(0, 1fr); } }
@@ -996,6 +1004,21 @@ function pdLine(id, values, refs, color, left, right) {
     + `<text x="4" y="214" font-size="14" fill="var(--soft)">${pdEsc(left)}</text><text x="${W - R}" y="214" text-anchor="end" font-size="14" fill="var(--soft)">${pdEsc(right)}</text>`;
 }
 
+const pdYear = d => new Date(d + "T00:00").toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+// curve: [date, rules value, NIFTYBEES value]
+function pdTwo(id, curve, capital) {
+  const svg = $(id), W = svg.clientWidth || svg.parentElement.clientWidth, R = 88, end = curve[curve.length - 1], key = W + end.join();
+  svg.style.display = "";
+  if (!W || svg._key === key) return;
+  svg._key = key;
+  const all = curve.flatMap(r => [r[1], r[2]]).concat(capital), lo = Math.min(...all), hi = Math.max(...all), pad = (hi - lo || 1) * .06;
+  const x = i => 4 + (W - R - 8) * i / (curve.length - 1), y = v => 12 + 178 * (1 - (v - lo + pad) / (hi - lo + 2 * pad));
+  let ya = y(end[1]), yb = y(end[2]);
+  if (Math.abs(ya - yb) < 18) { const m = (ya + yb) / 2, s = ya <= yb ? 1 : -1; ya = m - 9 * s; yb = m + 9 * s; }
+  const path = k => curve.map((r, i) => `${x(i)},${y(r[k])}`).join(" ");
+  svg.innerHTML = `<line x1="4" x2="${W - R}" y1="${y(capital)}" y2="${y(capital)}" stroke="var(--line)" stroke-dasharray="4 4"/><polyline points="${path(2)}" fill="none" stroke="var(--soft)" stroke-width="2"/><polyline points="${path(1)}" fill="none" stroke="var(--hot)" stroke-width="2.5"/><text x="${W - R + 6}" y="${ya + 4}" font-size="14" fill="var(--hot)">Rules</text><text x="${W - R + 6}" y="${yb + 4}" font-size="14" fill="var(--soft)">NIFTYBEES</text><text x="4" y="214" font-size="14" fill="var(--soft)">${pdYear(curve[0][0])}</text><text x="${W - R}" y="214" text-anchor="end" font-size="14" fill="var(--soft)">${pdYear(end[0])}</text>`;
+}
+
 // Built once per visit to the tab, so price pushes don't reset scrolling, focus or the hands' movement.
 function buildPaper() {
   $("feature-screen").innerHTML = `<div class="pd" id="pd">
@@ -1004,16 +1027,20 @@ function buildPaper() {
     <div class="pd-bar"><button id="pd-pause"></button><button id="pd-close">Close all paper trades</button>
       <label><input type="checkbox" id="pd-filter">Skip buys with strong resistance before the target</label>
       <label><input type="checkbox" id="pd-preview">Preview with sample trades</label></div>
+    <div class="pd-smart"><div class="pd-in"><div id="pd-mood"></div><ul id="pd-algos" aria-label="Smart algorithms"></ul></div></div>
     <div id="paper-hands"></div>
     <div class="pd-in pd-grid">
-      <section><h2 id="pd-ct"></h2><p id="pd-cs"></p><svg class="pd-chart" id="pd-chart" role="img" aria-label="Price of the selected trade"></svg></section>
+      <section><h2 id="pd-ct"></h2><p id="pd-cs"></p><svg class="pd-chart" id="pd-chart" role="img" aria-label="Price of the selected trade"></svg><ul class="pd-why" id="pd-why" aria-label="Algorithms behind this trade"></ul></section>
       <section><h2>Balance</h2><p id="pd-bs"></p><svg class="pd-chart" id="pd-eq" role="img" aria-label="Balance after each closed trade"></svg></section>
+      <section class="wide"><h2 id="pd-vs-h">Swing rules against just holding the index</h2><p id="pd-vs-note"></p><div class="pd-vs" id="pd-vs"></div><svg class="pd-chart" id="pd-vs-c" role="img" aria-label="Value of the swing rules account and of holding NIFTYBEES"></svg><div class="pd-t" id="pd-vs-t"></div><p id="pd-vs-f"></p></section>
+      <section class="wide"><h2 id="pd-it-h">Once a month: hold the index or sit in cash</h2><p id="pd-it-note"></p><div class="pd-vs" id="pd-it"></div><svg class="pd-chart" id="pd-it-c" role="img" aria-label="Value of the monthly rule and of holding NIFTYBEES"></svg><div class="pd-t" id="pd-it-t"></div><p id="pd-it-f"></p></section>
       <section><h2>Which rules pay for themselves</h2><p>Closed trades. Net is what's left after charges.</p><div class="pd-t" id="pd-rules"></div></section>
       <section><h2>Trade log</h2><ul class="pd-log" id="pd-log" tabindex="0"></ul></section>
       <section><h2>Checks before every buy</h2><p>A stock must pass all three, or the desk tries the next strongest.</p><ul class="pd-checks" id="pd-checks"></ul></section>
       <section><h2>Results coming up</h2><p id="pd-up-note"></p><div class="pd-t" id="pd-up"></div></section>
-      <details open><summary>Buys the checks blocked</summary><p id="pd-blocked-note"></p><ul class="pd-log" id="pd-blocked"></ul></details>
-      <details><summary>30-day replay of the same rules</summary><p>In each candle the low is tested before the high, so ties count as losses.</p><div class="pd-t" id="pd-replay"></div></details>
+      <section class="wide"><h2>Is the smart layer helping?</h2><p id="pd-help-note"></p><div class="pd-t" id="pd-help"></div></section>
+      <details open><summary>Buys held back</summary><p id="pd-blocked-note"></p><ul class="pd-log" id="pd-blocked"></ul></details>
+      <details><summary>Replay of each rule on past prices</summary><p>In each candle the low is tested before the high, so ties count as losses.</p><div class="pd-t" id="pd-replay"></div></details>
       <details><summary>Does the resistance filter help?</summary><p>Skipped buys are followed as if they had been made, with the same exits and charges.</p><div class="pd-t" id="pd-cmp"></div><ul class="pd-log" id="pd-skip"></ul></details>
     </div></div>`;
   paperHands = PaperHands.mount($("paper-hands"), { onSelect: id => { paperFinger = id; if (last) renderPaper(last); } });
@@ -1022,6 +1049,7 @@ function buildPaper() {
   $("pd-filter").onchange = e => paperFilter(e.target.checked);
   $("pd-preview").checked = paperPreview;
   $("pd-preview").onchange = e => { paperPreview = e.target.checked; paperFinger = null; if (last) renderPaper(last); };
+  $("pd-algos").onclick = async e => { const b = e.target.closest("button[data-a]"); if (b) await paperAction("/api/paper/algo", { name: b.dataset.a, enabled: b.getAttribute("aria-checked") !== "true" }); };
   $("pd-rules").onclick = e => { const row = e.target.closest("tr[data-f]"); if (row) { paperFinger = row.dataset.f; renderPaper(last); } };
 }
 
@@ -1030,7 +1058,7 @@ function renderPaper(s) {
   if (!p || !p.fingers) return;
   if (!$("pd")) buildPaper();
   const fingers = paperPreview ? PaperHands.sample() : p.fingers;
-  if (!paperFinger) paperFinger = (fingers.find(f => f.pos) || fingers[0]).id;
+  if (!paperFinger) paperFinger = (fingers.find(f => f.pos) || fingers.find(f => f.note !== "off") || fingers[0]).id;
   const f = fingers.find(x => x.id === paperFinger), pos = f.pos, stocks = s.stocks || [], stale = stocks.filter(x => !x.fresh).length;
   const put = (id, html) => { if ($(id)._html !== html) $(id).innerHTML = $(id)._html = html; };
 
@@ -1047,10 +1075,35 @@ function renderPaper(s) {
   if (document.activeElement !== $("pd-filter")) $("pd-filter").checked = p.filter_enabled;
 
   paperHands.update(fingers); paperHands.select(paperFinger);
-  $("pd-ct").textContent = pos ? `${f.id} holds ${pos.qty ? pos.qty + " " : ""}${pos.sym}` : `${f.id} has no open trade`;
-  $("pd-cs").textContent = pos ? `Bought at ${pdPlain(pos.entry)}, now ${pdPlain(pos.last)}. ${pdRs(pos.net)} after charges.${f.also?.length ? ` It also holds ${f.also.join(", ")}.` : ""}${pos.results ? ` Results are due on ${pdDay(pos.results)}, so the price may jump.` : ""}` : `It buys on: ${f.rule.charAt(0).toLowerCase() + f.rule.slice(1)}.`;
+  $("pd-ct").textContent = pos ? `${f.id} ${f.short || ""} holds ${pos.qty ? pos.qty + " " : ""}${pos.sym}` : `${f.id} has no open trade`;
+  $("pd-cs").textContent = pos ? `Bought at ${pdPlain(pos.entry)}, now ${pdPlain(pos.last)}. ${pdRs(pos.net)} after charges.${f.also?.length ? ` It also holds ${f.also.join(", ")}.` : ""}${pos.results ? ` Results are due on ${pdDay(pos.results)}, so the price may jump.` : ""}` : f.note === "off" ? "Switched off." : "Waiting for its rule to trigger.";
   $("pd-chart").style.display = pos ? "" : "none";
   if (pos) pdLine("pd-chart", [...pos.path, pos.last], [[pos.target, "Target", "var(--good)"], [pos.entry, "Bought", "var(--soft)"], [pos.stop, "Stop", "var(--bad)"]], "var(--ink)", "Bought", "Now");
+  const A = Object.fromEntries((p.smart?.algos || []).map(a => [a.id, a])), M = p.smart?.mood;
+  if (M) {
+    const allowed = p.fingers.filter(x => !x.hold), off = !A.mood.on, any = M.total > 0;
+    put("pd-mood", `<p>Market mood now</p><div class="pd-mood">${!any ? "No live prices" : pdEsc(M.mood)}</div>${any ? `<div class="pd-meter"><i style="width:${100 * M.up / M.total}%"></i></div>` : ""}
+      <p>${!any ? "The mood is worked out from live prices in market hours." : `${M.up} of ${M.total} stocks are up today.`} ${off ? `Mood is switched off, so it isn't holding any rule back. ${allowed.length} of 10 rules may buy:` : any ? `${allowed.length} of 10 rules may buy:` : ""}</p>
+      ${any ? `<div class="pd-rl">${p.fingers.map(x => `<span class="${x.hold ? "no" : ""}" title="${pdEsc(x.hold || x.rule)}">${x.id} ${pdEsc(x.short)}</span>`).join("")}</div>` : ""}`);
+    const open = p.fingers.filter(x => x.pos), moved = open.filter(x => x.pos.moves), sized = open.filter(x => (x.pos.why || []).some(([k, t]) => k === "stops" && t.startsWith("It usually")));
+    const h = p.smart.helped, doing = {
+      mood: any ? `Lets rules buy only in a market that suits them. ${h.mood.count ? `Held back ${h.mood.count} buys so far.` : "Nothing held back yet."}` : "Waiting for live prices.",
+      stops: `Sets the stop from how much each stock usually moves. ${sized.length ? "In use on " + sized.map(x => x.pos.sym).join(", ") + "." : "No open trade is using it."}`,
+      trail: `Raises the stop as a trade gains. ${moved.length ? "Has moved up on " + moved.map(x => x.pos.sym).join(", ") + "." : "No stop has moved up yet."}`,
+      bench: `Stops rules that lose money when replayed on past prices. ${p.smart.benched.length ? (A.bench.on ? "Benched now: " : "Would bench now: ") + p.smart.benched.join(", ") + "." : "No rule qualifies now."}`,
+    };
+    const html = `<li><button role="switch" aria-checked="${p.intraday_enabled}" aria-label="Intraday buying" data-a="intraday">${p.intraday_enabled ? "On" : "Off"}</button><div>Intraday buying<span>${p.intraday_enabled ? "The left hand may buy." : "The left hand is resting. Its rules lost money on past prices even before charges."}</span></div></li>` + p.smart.algos.map(a => `<li><button role="switch" aria-checked="${a.on}" aria-label="${a.name}" data-a="${a.id}">${a.on ? "On" : "Off"}</button><div>${a.name}<span>${pdEsc(doing[a.id])}</span></div></li>`).join("");
+    if (!$("pd-algos").contains(document.activeElement) || $("pd-algos")._on !== JSON.stringify([p.intraday_enabled, p.smart.algos])) { const id = document.activeElement?.dataset?.a; put("pd-algos", html); $("pd-algos")._on = JSON.stringify([p.intraday_enabled, p.smart.algos]); if (id) $("pd-algos").querySelector(`[data-a=${id}]`)?.focus(); }
+  }
+  const label = { rule: `${f.id} ${f.short || ""}`, mood: "Market mood", stops: "Adaptive stop", checks: "Buy checks", trail: "Trailing stop" };
+  let why = pos ? [...(pos.why || [["rule", f.rule + "."]])] : [["rule", f.rule + "."], ...(f.hold ? [[A.bench?.on && !/market/.test(f.hold) ? "checks" : "mood", `Held back now: ${f.hold}.`]] : [])];
+  if (pos?.trail) {
+    const risk = pos.entry - pos.first_stop;
+    why.push(["trail", pos.moves ? `Moved up ${pos.moves === 1 ? "once" : pos.moves + " times"}, from ${pdPlain(pos.first_stop)} to ${pdPlain(pos.stop)}. Costs are covered if it's hit at that price.` : `Not moved yet. It starts when the price reaches ${pdPlain(pos.entry + risk)}.`]);
+  }
+  if (f.hold && !pos) { why = [["rule", f.rule + "."], ["hold", `Can't buy now: ${f.hold}.`]]; label.hold = /^market/.test(f.hold) ? "Market mood" : /switched off/.test(f.hold) ? "Intraday" : "Rule bench"; }
+  put("pd-why", why.map(([k, t]) => `<li><b>${pdEsc(label[k] || k)}</b><div>${pdEsc(t)}</div></li>`).join(""));
+
   const hist = p.balance_history || [];
   $("pd-bs").textContent = hist.length ? "After each closed trade, with charges taken off." : "The chart starts after the first closed trade.";
   $("pd-eq").style.display = hist.length ? "" : "none";
@@ -1058,13 +1111,14 @@ function renderPaper(s) {
 
   const table = (first, rows) => `<table><thead><tr><th>${first}</th><th>Won</th><th>Gross</th><th>Charges</th><th>Net</th></tr></thead><tbody>${rows}</tbody></table>`;
   const cells = r => `<td>${r.won}/${r.total}</td><td>${pdRs(r.gross, 0)}</td><td>${pdPlain(r.charges, 0)}</td><td class="${pdCls(r.net)}">${pdRs(r.net, 0)}</td>`;
-  const names = Object.fromEntries(p.fingers.map(x => [x.id, x.rule]));
+  const names = Object.fromEntries(p.fingers.map(x => [x.id, x.short]));
   put("pd-rules", table("Rule", Object.entries(p.rules).map(([k, r]) => `<tr data-f="${k}" class="${k === paperFinger ? "on" : ""}"><td>${k} ${pdEsc(names[k])}</td>${cells(r)}</tr>`).join("")));
   put("pd-replay", table("Rule", Object.entries(p.replay || {}).map(([k, r]) => `<tr><td>${k} ${pdEsc(names[k])}</td>${cells(r)}</tr>`).join("")));
   put("pd-cmp", table("Rule", Object.entries(p.filter_comparison || {}).flatMap(([k, d]) => [["with", d.with_filter], ["without", d.without_filter]].map(([n, r]) => `<tr><td>${k} ${n} filter</td>${cells(r)}</tr>`)).join("")));
   const when = t => pdEsc(String(t).slice(5, 16).replace("T", " "));
-  const events = (p.trades || []).flatMap(t => [[t.opened, `${t.finger} bought ${t.qty} ${t.symbol}`, `at ${pdPlain(t.entry_price)}`, null],
-    ...(t.closed ? [[t.closed, `${t.finger} sold ${t.qty} ${t.symbol}`, `at ${pdPlain(t.exit_price)}, ${String(t.exit_reason).toLowerCase().replace(/-/g, " ")}`, t.net]] : [])]).sort((a, b) => a[0] < b[0] ? 1 : -1);
+  const short = Object.fromEntries(p.fingers.map(x => [x.id, `${x.id} ${x.short}`]));
+  const events = (p.trades || []).flatMap(t => [[t.opened, `${short[t.finger]} bought ${t.qty} ${t.symbol}`, `at ${pdPlain(t.entry_price)}`, null],
+    ...(t.closed ? [[t.closed, `${short[t.finger]} sold ${t.qty} ${t.symbol}`, `at ${pdPlain(t.exit_price)}, ${String(t.exit_reason).toLowerCase().replace(/-/g, " ")}`, t.net]] : [])]).sort((a, b) => a[0] < b[0] ? 1 : -1);
   put("pd-log", events.map(([t, a, b, n]) => `<li><span>${when(t)}</span><div>${pdEsc(a)} <span>${pdEsc(b)}</span></div><b class="${n == null ? "" : pdCls(n)}">${n == null ? "" : pdRs(n)}</b></li>`).join("") || "<li><span></span><div>No paper trades yet</div></li>");
   const c = p.checks;
   if (c) {
@@ -1076,11 +1130,41 @@ function renderPaper(s) {
     ].map(([on, a, b]) => `<li><b class="${on ? "" : "off"}">${on ? "On" : "Off"}</b><div>${a}<span>${pdEsc(b)}</span></div></li>`).join(""));
     $("pd-up-note").textContent = c.upcoming.length ? "Your stocks, next 30 days. More dates appear as companies announce them." : c.results.on ? "None of your stocks have announced a date in the next 30 days." : "No dates yet.";
     put("pd-up", c.upcoming.length ? `<table><tbody>${c.upcoming.map(([d, k]) => `<tr><td>${pdEsc(k)}</td><td>${pdDay(d)}</td></tr>`).join("")}</tbody></table>` : "");
-    const blocked = (p.skipped || []).filter(t => t.kind === "check"), done = blocked.filter(t => t.net != null), sum = done.reduce((a, t) => a + t.net, 0);
-    $("pd-blocked-note").textContent = done.length ? `If the desk had bought these, the ${done.length} finished so far would have made ${pdRs(sum)} in total. A minus means the checks saved money.` : "Each one is followed as if it had been bought, so you can see whether the checks help.";
+  }
+  const V = p.compare;
+  if (V && !V.ready) { $("pd-vs-note").textContent = /^Loading/.test(s.history_status || "") ? s.history_status : V.why + " It loads by itself after the app starts."; $("pd-vs-c").style.display = "none"; }
+  if (V?.ready) {
+    const gap = V.rules.final - V.hold.final;
+    $("pd-vs-h").textContent = gap > 0 ? "The swing rules beat holding the index in this test" : "Holding the index beat the swing rules in this test";
+    $("pd-vs-note").textContent = `${pdPlain(V.capital, 0)} in each, ${pdYear(V.start)} to ${pdYear(V.end)}, ${V.sessions} trading days. Charges are taken off both.`;
+    const p1 = v => `${v < 0 ? "−" : v > 0 ? "+" : ""}${Math.abs(v)}%`;
+    put("pd-vs", [["Swing rules", p1(V.rules.pct), pdCls(V.rules.pct), `${pdPlain(V.rules.final, 0)} at the end. Worst fall ${Math.abs(V.rules.drawdown)}%.`],
+      ["Holding NIFTYBEES", p1(V.hold.pct), pdCls(V.hold.pct), `${pdPlain(V.hold.final, 0)} at the end. Worst fall ${Math.abs(V.hold.drawdown)}%.`],
+      ["Swing rules, low charges", p1(V.cheap.pct), pdCls(V.cheap.pct), "If delivery brokerage were zero and the DP fee ₹13.50."]].map(([a, b, c, d]) => `<div>${a}<b class="${c}">${b}</b>${d}</div>`).join(""));
+    pdTwo("pd-vs-c", V.curve, V.capital);
+    put("pd-vs-t", table("Swing rule in this test", Object.entries(V.by_rule).map(([k, r]) => `<tr><td>${k} ${pdEsc(names[k])}</td>${cells(r)}</tr>`).join("")));
+    $("pd-vs-f").textContent = `Before charges the rules made ${pdRs(V.rules.gross, 0)} on ${V.rules.trades} trades. The same money in NIFTYBEES on the same days would have made ${pdRs(V.same_days, 0)}, so picking stocks and days ${V.rules.gross > V.same_days ? "added" : "lost"} ${pdPlain(Math.abs(V.rules.gross - V.same_days), 0)}. On average ${V.rules.invested}% of the money was invested. The test uses today's stock list, which flatters the rules because companies that did badly have already been dropped from the index.${V.dropped.length ? ` Left out because of a price jump that looks like a split or bonus: ${V.dropped.join(", ")}.` : ""}`;
+  }
+  const T = p.timing;
+  if (T && !T.ready) { $("pd-it-note").textContent = /^Loading/.test(s.history_status || "") ? s.history_status : T.why; $("pd-it-c").style.display = "none"; }
+  if (T?.ready) {
+    const p1 = v => `${v < 0 ? "−" : v > 0 ? "+" : ""}${Math.abs(v)}%`, more = T.rule.final > T.hold.final, calmer = T.rule.drawdown > T.hold.drawdown;
+    $("pd-it-h").textContent = `Once a month, index or cash: ${more ? "made more than" : "made less than"} holding, with ${calmer ? "a smaller" : "no smaller"} worst fall`;
+    $("pd-it-note").textContent = `The rule: at each month end, hold NIFTYBEES if it's above its 10-month average, otherwise stay in cash. ${pdPlain(T.capital, 0)} in each, ${pdYear(T.start)} to ${pdYear(T.end)}, ${T.years} years, charges taken off, income tax not included.`;
+    put("pd-it", [["Monthly rule", T.rule], ["Holding NIFTYBEES", T.hold], ["Monthly rule, cash earning 5%", T.interest]].map(([n, r]) => `<div>${n}<b class="${pdCls(r.yearly)}">${p1(r.yearly)} a year</b>${pdPlain(r.final, 0)} at the end. Worst fall ${Math.abs(r.drawdown)}%.</div>`).join(""));
+    pdTwo("pd-it-c", T.curve, T.capital);
+    put("pd-it-t", `<table><thead><tr><th>Version</th><th>A year</th><th>Worst fall</th><th>First half</th><th>Second half</th><th>Switches</th></tr></thead><tbody>${[T.hold, T.rule, ...T.checks].map(r => `<tr><td>${pdEsc(r.name)}</td><td>${p1(r.yearly)}</td><td>${Math.abs(r.drawdown)}%</td><td>${p1(r.first)}</td><td>${p1(r.second)}</td><td>${r.switches ?? "–"}</td></tr>`).join("")}</tbody></table>`);
+    $("pd-it-f").textContent = `The halves split at ${pdYear(T.half)}. The rule was in the index ${T.rule.invested}% of the time. The 6, 8 and 12-month versions are there to show whether the result depends on the number 10. At the last month end, ${pdYear(T.now.month)}, the rule said ${T.now.holding ? "hold" : "cash"}. Prices are the fund's official daily value from AMFI (via mfapi.in). This is a test on past prices, not advice, and the desk doesn't trade it.`;
+  }
+  if (p.smart) {
+    const cmp = p.smart.compare, ready = cmp && (cmp.Intraday.plain.total || cmp.Swing.plain.total);
+    $("pd-help-note").textContent = ready ? "The same rules on past prices, without and with the smart layer: mood, adaptive stop and trailing stop. Intraday covers about 30 days, swing up to 6 months. Past results don't predict the future." : /^Loading/.test(s.history_status || "") ? s.history_status : "This fills in once price history has loaded, a few minutes after the app starts.";
+    put("pd-help", ready ? table("Past prices", Object.entries(cmp).flatMap(([k, d]) => [["rules only", d.plain], ["with smart layer", d.smart]].map(([n, r]) => `<tr><td>${k}, ${n}</td>${cells(r)}</tr>`)).join("")) : "");
+    const blocked = (p.skipped || []).filter(t => ["check", "mood", "bench"].includes(t.kind)), done = blocked.filter(t => t.net != null), sum = done.reduce((a, t) => a + t.net, 0);
+    $("pd-blocked-note").textContent = done.length ? `If the desk had bought these, the ${done.length} finished so far would have made ${pdRs(sum)} in total. A minus means holding back saved money.` : "Buys stopped by the buy checks, market mood or rule bench. Each is followed as if it had been bought, so you can see whether stopping it helped.";
     put("pd-blocked", blocked.slice(-20).reverse().map(t => `<li><span>${when(t.opened)}</span><div>${pdEsc(t.finger)} ${pdEsc(t.symbol)} <span>${pdEsc(t.reason)}</span></div><b class="${pdCls(t.net || 0)}">${t.net == null ? "open" : pdRs(t.net)}</b></li>`).join("") || "<li><span></span><div>None yet</div></li>");
   }
-  put("pd-skip", (p.skipped || []).filter(t => t.kind !== "check").slice(-20).reverse().map(t => `<li><span>${when(t.opened)}</span><div>${pdEsc(t.finger)} skipped ${pdEsc(t.symbol)} <span>at ${pdPlain(t.entry_price)}</span></div><b class="${pdCls(t.net || 0)}">${t.net == null ? "open" : pdRs(t.net)}</b></li>`).join(""));
+  put("pd-skip", (p.skipped || []).filter(t => !["check", "mood", "bench"].includes(t.kind)).slice(-20).reverse().map(t => `<li><span>${when(t.opened)}</span><div>${pdEsc(t.finger)} skipped ${pdEsc(t.symbol)} <span>at ${pdPlain(t.entry_price)}</span></div><b class="${pdCls(t.net || 0)}">${t.net == null ? "open" : pdRs(t.net)}</b></li>`).join(""));
 }
 window.paperPause = async paused => { await paperAction("/api/paper/pause", { paused }); };
 window.paperCloseAll = async () => {

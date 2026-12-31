@@ -51,6 +51,26 @@ A stock is skipped if results are due, if it is on NSE's surveillance lists, or 
 Results dates and surveillance lists come from NSE's public pages every 6 hours, live mode only. If NSE
 refuses or changes the format, the Paper trades tab shows that check as Off. Settings are in `.env.example`.
 
+**Smart algorithms on the Paper trades tab** (`smart_algos.py`)
+Paper trades only; none of these can place a real order. Switch each on or off on the page.
+- Market mood: 60% or more stocks up = all ten rules may buy; 35% or fewer = only R3; in between = L2, L5, R2, R3.
+- Adaptive stop and size: stop is twice the stock's typical move (0.5-1.5% intraday, 3-8% swing), target is twice the stop, and a wider stop means fewer shares.
+- Trailing stop: covers costs once a trade has gained what it risked, then follows the price.
+- Rule bench (off at first): stops a rule whose replay has 30 or more trades and a net loss.
+The numbers are starting assumptions. The page compares results with and without them.
+
+**Swing rules against holding NIFTYBEES** (`swing_compare.py`)
+Runs one Rs 50,000 account through past daily prices and compares it with buying NIFTYBEES on the first day, charges included.
+After start-up the app fetches up to about two years of daily prices in 180-day blocks and keeps them in
+`data/daily_history.json` for 30 days. Delete that file to fetch them again.
+Intraday buying has its own switch on the page and starts off for accounts created before 31 Dec 2026.
+
+**Once a month: hold NIFTYBEES or sit in cash** (`index_timing.py`)
+A test on past prices only; the desk never trades it. At each month end it holds NIFTYBEES if the price is above its
+10-month average, otherwise cash. Kotak gives only five years, so it uses the fund's official
+daily value (AMFI, via the free mirror mfapi.in) back to 2006, checked against Kotak's prices and kept in
+`data/index_history.json`. Run `python index_timing.py` to see the result without starting the app.
+
 **Previous-day data** (every morning before 09:15)
 Download yesterday's CM and F&O **UDiFF** bhavcopies from nseindia.com → All Reports, then run:
 ```bash

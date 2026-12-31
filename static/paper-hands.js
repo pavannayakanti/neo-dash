@@ -7,6 +7,7 @@
  * fingers: exactly ten objects, L1..L5 then R1..R5:
  *   { id:'L1', rule:'Opening range break', note:'waiting', pos:null }
  *   { id:'L2', rule:'Dip to VWAP', pos:{ sym:'SBIN', entry:812.4, last:818.1, stop:806.7, target:823.8, net:21.4, path:[812.4,813.0,...] } }
+ * short is the rule's name in a word or two, drawn along the bottom of the card.
  * net is rupees after charges and sets the colour. path is recent prices, oldest first.
  * note is the short text on an empty card: 'waiting', 'stale', 'paused', 'done today'.
  */
@@ -50,11 +51,12 @@
     f.card = el('g', { class: 'ph-card', role: 'button', tabindex: 0 }, svg);
     f.string = el('line', { x1: x, x2: x, 'stroke-width': 2 }, f.card);
     f.move = el('g', { class: 'move' }, f.card);
-    f.box = el('rect', { x: x - 35, width: 70, height: 78, rx: 7, fill: 'var(--ph-dark)' }, f.move);
+    f.box = el('rect', { x: x - 35, width: 70, height: 94, rx: 7, fill: 'var(--ph-dark)' }, f.move);
     el('rect', { x: x - 9, y: -5, width: 18, height: 9, rx: 2, fill: 'var(--ph-metal)' }, f.move);
     f.name = el('text', { x, y: 20, 'text-anchor': 'middle', 'font-weight': 600, fill: 'var(--ph-ink)' }, f.move);
     f.spark = el('polyline', { fill: 'none', 'stroke-width': 1.8 }, f.move);
     f.value = el('text', { x, y: 69, 'text-anchor': 'middle', 'font-size': 13, 'font-weight': 700 }, f.move);
+    f.short = el('text', { x, y: 86, 'text-anchor': 'middle', fill: 'var(--ph-hot)' }, f.move);
     return f;
   }
 
@@ -68,7 +70,7 @@
     const parts = [];
     let data = [], picked = null;
     ['Left: intraday', 'Right: swing'].forEach(title => {
-      const svg = el('svg', { viewBox: '0 0 380 335', role: 'group', 'aria-label': title }, host);
+      const svg = el('svg', { viewBox: '0 0 380 350', role: 'group', 'aria-label': title }, host);
       palm(svg, title);
       for (let k = 0; k < 5; k++) {
         const i = parts.length, f = finger(svg, k), go = () => { if (data[i]) { select(data[i].id); if (opt.onSelect) opt.onSelect(data[i].id); } };
@@ -95,10 +97,11 @@
         f.name.textContent = name; f.name.setAttribute('font-size', Math.min(13.5, 90 / name.length));
         f.value.textContent = p ? pct((p.last / p.entry - 1) * 100) : d.note || 'waiting';
         f.value.setAttribute('fill', p ? col : 'var(--ph-dim)');
+        f.short.textContent = d.short || ''; f.short.setAttribute('font-size', Math.min(12, 116 / (d.short || ' ').length));
         const h = p ? [...(p.path || []).slice(-30), p.last] : [], lo = Math.min(...h), hi = Math.max(...h);
         f.spark.setAttribute('stroke', col);
         f.spark.setAttribute('points', h.map((q, j) => `${f.x - 28 + 56 * j / Math.max(1, h.length - 1)},${50 - 22 * (q - lo) / (hi - lo || 1)}`).join(' '));
-        f.card.setAttribute('aria-label', p ? `${d.id} holds ${p.sym}, ${pct((p.last / p.entry - 1) * 100)}` : `${d.id}, ${d.rule}, ${d.note || 'waiting'}`);
+        f.card.setAttribute('aria-label', p ? `${d.id} ${d.short || d.rule} holds ${p.sym}, ${pct((p.last / p.entry - 1) * 100)}` : `${d.id}, ${d.rule}, ${d.note || 'waiting'}`);
       });
     }
     function select(id) { picked = id; draw(); }
@@ -116,11 +119,14 @@
   function sample() {
     const T = [['L1', 'Opening range break', 'KETTLE', .8], ['L2', 'Dip to VWAP', 'WOBBLE', -.7], ['L3', 'New day high', 'PICKLE', .35], ['L4', '5-min average cross', null, 0], ['L5', 'Oversold bounce', 'BUTTON', -.2],
       ['R1', '20-day high', 'NOODLE', .6], ['R2', 'Dip in an uptrend', 'PUDDLE', -.45], ['R3', 'Two-day oversold', null, 0], ['R4', 'Daily average cross', 'TURNIP', .95], ['R5', 'Quiet day, then break', 'TEAPOT', .15]];
+    const S = ['Range break', 'VWAP dip', 'New high', 'Avg cross', 'Bounce', '20-day high', 'Trend dip', 'Oversold', 'Day cross', 'Quiet break'];
     return T.map(([id, rule, sym, r], i) => {
-      if (!sym) return { id, rule, note: 'waiting', pos: null };
+      const short = S[i];
+      if (!sym) return { id, rule, short, note: 'waiting', pos: null };
       const up = i < 5 ? 1.4 : 10, dn = i < 5 ? .7 : 5, entry = 500, last = entry * (1 + (r > 0 ? up : dn) * r / 100);
       const path = Array.from({ length: 28 }, (_, j) => entry + (last - entry) * j / 28 + Math.sin(j * 1.7 + i) * entry * up / 900);
-      return { id, rule, pos: { sym, entry, last, stop: entry * (1 - dn / 100), target: entry * (1 + up / 100), net: (last - entry) * 10 - (i < 5 ? 8 : 70), path } };
+      const why = [['rule', rule + '.'], ['mood', 'Rising: 34 of 50 stocks up, so this rule may buy.'], ['stops', `It usually moves ${(dn / 2).toFixed(2)}% every ${i < 5 ? '5 minutes' : 'day'}, so the stop is ${dn}% away and the target ${up}%.`], ['checks', 'Passed every buy check that was on.']];
+      return { id, rule, short, pos: { why, trail: true, moves: 0, first_stop: entry * (1 - dn / 100), sym, entry, last, stop: entry * (1 - dn / 100), target: entry * (1 + up / 100), net: (last - entry) * 10 - (i < 5 ? 8 : 70), path } };
     });
   }
   root.PaperHands = { mount, sample };

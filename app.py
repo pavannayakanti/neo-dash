@@ -30,6 +30,8 @@ from universe import Instrument, load_universe
 from buy_checks import BuyChecks
 from paper_desk import PaperDesk
 from scanner import ScannerEngine
+from swing_compare import LongHistory
+from index_timing import IndexHistory
 
 load_dotenv()
 BASE = Path(__file__).parent
@@ -72,6 +74,8 @@ engine = SignalEngine(desk, BASE)
 # Mock prices aren't real, so mock mode doesn't ask NSE about results or surveillance.
 buy_checks = BuyChecks([i.symbol for i in universe], BASE, live=MODE == "kotak")
 paper = PaperDesk(universe, BASE, state, buy_checks)
+long_history = LongHistory(BASE)
+index_history = IndexHistory(BASE)
 scanner = ScannerEngine(scanner_universe, BASE)
 scanner.warnings = scan_watch_warnings
 paper.set_resistance_zones({
@@ -95,6 +99,8 @@ for symbol, bars in history.items():
 paper.refresh_replay()
 
 history_status = "historical candles not loaded"
+HISTORY_SPACING = float(os.getenv("HISTORY_CALL_SPACING_SEC", "1.0"))   # seconds between history requests
+history_ready = MODE != "kotak"         # replays wait for this, so they never run on half the stocks
 last_market_update = None
 scanner_ingested = {s: len(bars) for s, bars in paper.bars.items()}
 last_finished_session = None
@@ -207,18 +213,20 @@ def _history_start(end_date, interval):
 
 async def load_kotak_history():
     """Fetch the shared client’s candles slowly; retry rate limits without logging payloads."""
-    global history_status
+    global history_status, history_ready
     try:
         client = await asyncio.to_thread(_client_provider)
         now = clock.now().date()
-        for ins in scanner_universe:
+        missed = set()
+        for done, ins in enumerate(scanner_universe):
+            history_status = f"Loading price history: {done} of {len(scanner_universe)} stocks."
             if not ins.cash_token and ins.cash_segment != "mcx_fo":
                 continue
             segment = ins.cash_segment
             if not ins.cash_token:
                 continue
             for interval in ("5min", "D"):
-                for attempt in range(3):
+                for attempt in range(6):
                     try:
                         result = await asyncio.to_thread(
                             client.historical_data, f"{segment}|{ins.cash_token}", interval,
@@ -245,18 +253,75 @@ async def load_kotak_history():
                         break
                     except Exception as exc:
                         rate_limited = "rate" in str(exc).lower() or "limit" in str(exc).lower()
-                        if not rate_limited or attempt == 2:
-                            history_status = f"partial history; {type(exc).__name__}"
+                        if not rate_limited or attempt == 5:
+                            missed.add(ins.symbol)
                             break
-                        await asyncio.sleep(1.0 * (attempt + 1))
-                await asyncio.sleep(float(os.getenv("HISTORY_CALL_SPACING_SEC", "0.5")))
-        paper.refresh_replay()
-        history_status = "historical candles loaded"
+                        await asyncio.sleep(HISTORY_SPACING * 3 * (attempt + 1))
+                await asyncio.sleep(HISTORY_SPACING)
+        history_ready = True
+        await asyncio.to_thread(paper.refresh_replay)
+        history_status = f"price history missing for {', '.join(sorted(missed))}" if missed else "historical candles loaded"
+        if missed:
+            print("[history]", history_status)
+        await load_older_history(client)
     except asyncio.CancelledError:
         raise
     except Exception as exc:
         history_status = "history unavailable; login needed" if "login needed" in str(exc).lower() else \
             f"history unavailable ({type(exc).__name__})"
+
+
+async def daily_block(client, ins, end):
+    """One 180-day block of daily bars ending at `end`. None if Kotak never gave a proper answer."""
+    for attempt in range(6):
+        try:
+            reply = await asyncio.to_thread(client.historical_data, f"{ins.cash_segment}|{ins.cash_token}", "D",
+                                            _history_start(end, "D").isoformat(), end.isoformat())
+            rows = [b for b in _candle_rows(reply) if _candle_finished(b, 24 * 60)]
+            if rows or (isinstance(reply, dict) and "data" in reply):
+                return rows
+        except Exception as exc:
+            print("[history]", ins.symbol, type(exc).__name__)
+        await asyncio.sleep(HISTORY_SPACING * 3 * (attempt + 1))    # Kotak answers 429 when asked too quickly
+    return None
+
+
+async def load_index_history():
+    """NIFTYBEES's official daily value since the fund's early years, for the monthly test."""
+    if index_history.due():
+        ok = await asyncio.to_thread(index_history.refresh)
+        print(f"[history] NIFTYBEES: {len(index_history.bars)} days loaded" if ok else f"[history] NIFTYBEES: {index_history.error}")
+    paper.index_bars, paper.index_problem = index_history.bars, index_history.error
+    await asyncio.to_thread(paper.refresh_timing)
+
+
+async def load_older_history(client):
+    """Fetch daily bars older than Kotak's 180-day limit, in blocks, for the NIFTYBEES comparison."""
+    paper.old_bars = long_history.bars
+    await asyncio.to_thread(paper.refresh_compare)
+    changed, failed = False, []
+    for ins in universe:
+        if not ins.cash_token or not long_history.due(ins.symbol):
+            continue
+        found, end, rows = [], _history_start(clock.now().date(), "D") - timedelta(days=1), []
+        for _ in range(long_history.blocks):
+            rows = await daily_block(client, ins, end)
+            await asyncio.sleep(HISTORY_SPACING)
+            if not rows:
+                break                           # nothing older, or no answer
+            found += rows
+            end = _history_start(end, "D") - timedelta(days=1)
+        if rows is None:
+            failed.append(ins.symbol)           # not saved, so the next start tries again
+        else:
+            long_history.put(ins.symbol, found)
+            changed = True
+    if changed:
+        await asyncio.to_thread(long_history.save)
+        paper.old_bars = long_history.bars
+        await asyncio.to_thread(paper.refresh_compare)
+    print("[history] older daily prices ready" + (f"; no answer for {', '.join(failed)}" if failed else ""))
+    await load_index_history()
 
 
 async def broadcast():
@@ -268,7 +333,11 @@ async def broadcast():
         now = clock.now()
         if now.weekday() < 5 and clock.hm(now) >= 15 * 60 + 30 \
                 and last_finished_session != now.date().isoformat():
-            paper.finish_session(now.date().isoformat())
+            paper.finish_session(now.date().isoformat(), replay=False)
+            if history_ready:
+                asyncio.create_task(asyncio.to_thread(paper.refresh_replay))
+                asyncio.create_task(asyncio.to_thread(paper.refresh_compare))
+                asyncio.create_task(asyncio.to_thread(paper.refresh_timing))
             for symbol, bars in paper.bars.items():
                 for bar in bars[scanner_ingested.get(symbol, 0):]:
                     scanner.ingest_5min(symbol, bar)
@@ -364,6 +433,16 @@ async def paper_pause(req: dict, request: Request):
 async def paper_close_all(request: Request):
     _same_origin(request)
     return paper.close_all()
+
+
+@app.post("/api/paper/algo")
+async def paper_algo(req: dict, request: Request):
+    _same_origin(request)
+    try:
+        paper.set_algo(str(req.get("name", "")), req.get("enabled") is True)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"algos": paper.algos}
 
 
 @app.post("/api/paper/filter")
