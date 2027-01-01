@@ -29,6 +29,8 @@ from trading import OrderDesk
 from universe import Instrument, load_universe
 from buy_checks import BuyChecks
 from paper_desk import PaperDesk
+from plan import Plan
+from daily_goal import DailyGoal, HOLD
 from scanner import ScannerEngine
 from swing_compare import LongHistory
 from index_timing import IndexHistory
@@ -74,6 +76,10 @@ engine = SignalEngine(desk, BASE)
 # Mock prices aren't real, so mock mode doesn't ask NSE about results or surveillance.
 buy_checks = BuyChecks([i.symbol for i in universe], BASE, live=MODE == "kotak")
 paper = PaperDesk(universe, BASE, state, buy_checks)
+# Mock prices are made up, so mock mode keeps its own plan and test files.
+plan = Plan(BASE, "plan.json" if MODE == "kotak" else "plan_mock.json")
+daily_goal = DailyGoal(BASE, clock.now().date(), "daily_goal.json" if MODE == "kotak" else "daily_goal_mock.json",
+                       start_now=MODE != "kotak")
 long_history = LongHistory(BASE)
 index_history = IndexHistory(BASE)
 scanner = ScannerEngine(scanner_universe, BASE)
@@ -106,12 +112,29 @@ scanner_ingested = {s: len(bars) for s, bars in paper.bars.items()}
 last_finished_session = None
 
 
+def index_price():
+    """NIFTYBEES's newest price and its date: live, else the last finished candle, else the official fund value."""
+    quote = paper.prices.get(HOLD)
+    if quote:
+        return quote["price"], quote["date"]
+    for bars in (paper.bars.get(HOLD), paper.daily_bars.get(HOLD), index_history.bars):
+        if bars:
+            return bars[-1]["close"], bars[-1]["date"]
+    return None, None
+
+
+def plan_summary():
+    return plan.summary(clock.now().date(), *index_price())
+
+
 def full_snapshot() -> dict:
     snap = state.snapshot()
     snap["trading"] = desk.summary()
     snap["signals"] = engine.evaluate(snap)
     snap["swing"] = swing.evaluate(snap)
     snap["paper_desk"] = paper.summary()
+    snap["plan"] = plan_summary()
+    snap["daily_goal"] = daily_goal.summary(paper, clock.now())
     snap["scanner"] = scanner.snapshot()
     snap["history_status"] = history_status
     return snap
@@ -348,6 +371,7 @@ async def broadcast():
             paper.mark_stale()
         else:
             paper.mark_stale(older_than=60 * (clock._scale if clock.is_sim() else 1))
+        daily_goal.watch(paper, now)
         scanner.flush_phone_alerts()
         snap = full_snapshot()        # always evaluate, so the signal journal keeps scoring
         if not clients:
@@ -462,6 +486,27 @@ async def paper_filter(req: dict, request: Request):
     paper.filter_enabled = bool(req.get("enabled"))
     paper._save()
     return {"enabled": paper.filter_enabled}
+
+
+@app.post("/api/plan/{action}")
+async def plan_action(action: str, req: dict, request: Request):
+    """Keeps the plan's record. It never places an order."""
+    _same_origin(request)
+    today, price = clock.now().date(), index_price()[0]
+    try:
+        if action == "settings":
+            plan.configure(req)
+        elif action == "add":
+            plan.add(req.get("amount"), today, price)
+        elif action == "move":
+            plan.move(today, price)
+        elif action == "undo":
+            plan.undo()
+        else:
+            raise HTTPException(404, "unknown plan action")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return plan_summary()
 
 
 @app.post("/api/scanner/preferences")

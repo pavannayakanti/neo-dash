@@ -6,6 +6,7 @@
 <title>Market Flow</title>
 <script src="/static/d3.min.js"></script>
 <script src="/static/paper-hands.js?v=2"></script>
+<script src="/static/plan.js?v=1"></script>
 <style>
   :root {
     --bg: #04070c; --panel: #0a1018; --grid: #13202c; --text: #cfe3ee; --dim: #5d7686;
@@ -165,6 +166,17 @@
   .pd-checks { list-style: none; margin: 6px 0 0; padding: 0; } .pd-checks li { display: grid; grid-template-columns: 46px 1fr; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); font-size: 14px; } .pd-checks b { align-self: start; text-align: center; border-radius: 5px; padding: 1px 0; background: var(--good); color: #06251a; } .pd-checks .off { background: var(--bad); color: #2c0a03; } .pd-checks span { display: block; color: var(--soft); }
   .pd details { grid-column: 1 / -1; border-top: 1px solid var(--line); padding-top: 12px; } .pd summary { cursor: pointer; font-size: 17px; font-weight: 600; }
   @media (max-width: 860px) { .pd-grid { grid-template-columns: minmax(0, 1fr); } }
+  /* Plan and daily test */
+  .pd [hidden] { display: none !important; }
+  .pv-nav { display: flex; flex-wrap: wrap; gap: 8px; max-width: 1280px; margin: 0 auto; padding: 14px 16px 0; }
+  .pd .pv-nav button, .pd .pv-go, .pd .pv-alt { min-height: 44px; padding: 0 16px; font: inherit; font-weight: 600; color: var(--ink); background: #113640; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+  .pd .pv-nav button[aria-pressed=true], .pd .pv-go { background: var(--hot); border-color: var(--hot); color: #2b2100; } .pd .pv-go:disabled { opacity: .5; cursor: default; }
+  .pv-do { background: #113640; border-block: 1px solid var(--line); } .pv-do h2 { font-size: clamp(22px, 3vw, 28px); } .pv-do ul { margin: 10px 0 14px; padding-left: 20px; } .pv-do li { margin: 4px 0; }
+  .pv-row { display: flex; flex-wrap: wrap; gap: 12px 18px; align-items: end; margin-top: 12px; } .pv-row label { font-size: 14px; color: var(--soft); }
+  .pv-row input, .pv-row select { display: block; margin-top: 4px; min-height: 44px; width: 170px; padding: 0 10px; font: inherit; font-size: 16px; color: var(--ink); background: #0b2830; border: 1px solid var(--line); border-radius: 8px; }
+  .pv-bar { display: flex; height: 14px; margin: 12px 0 8px; gap: 2px; border-radius: 4px; overflow: hidden; background: var(--line); } .pv-bar i { background: var(--hot); } .pv-bar i + i { background: var(--soft); }
+  .pd .pv-do .pd-checks { padding: 0; } .pd .pv-do .pd-checks li { margin: 0; } #pv-goals td, #pv-goals th { white-space: normal; }
+  .pv-err { min-height: 21px; color: var(--bad) !important; } .pv-ok { color: var(--good) !important; }
   .scanner-row { cursor: pointer; }
   .scanner-row:hover { background: #101a25; }
   .scanner-chart { height: 230px; width: 100%; display: block; border: 1px solid var(--grid); }
@@ -1022,6 +1034,7 @@ function pdTwo(id, curve, capital) {
 // Built once per visit to the tab, so price pushes don't reset scrolling, focus or the hands' movement.
 function buildPaper() {
   $("feature-screen").innerHTML = `<div class="pd" id="pd">
+    ${PlanViews.nav()}<div id="pv-desk" hidden>
     <div class="pd-warn" id="pd-warn"></div><div class="pd-sample" id="pd-sample"></div>
     <div class="pd-top"><div><span class="pd-tag">Paper trades: pretend money only</span><div class="pd-bal" id="pd-bal"></div></div><div class="pd-kp" id="pd-kp"></div></div>
     <div class="pd-bar"><button id="pd-pause"></button><button id="pd-close">Close all paper trades</button>
@@ -1042,7 +1055,8 @@ function buildPaper() {
       <details open><summary>Buys held back</summary><p id="pd-blocked-note"></p><ul class="pd-log" id="pd-blocked"></ul></details>
       <details><summary>Replay of each rule on past prices</summary><p>In each candle the low is tested before the high, so ties count as losses.</p><div class="pd-t" id="pd-replay"></div></details>
       <details><summary>Does the resistance filter help?</summary><p>Skipped buys are followed as if they had been made, with the same exits and charges.</p><div class="pd-t" id="pd-cmp"></div><ul class="pd-log" id="pd-skip"></ul></details>
-    </div></div>`;
+    </div></div></div>`;
+  PlanViews.build();
   paperHands = PaperHands.mount($("paper-hands"), { onSelect: id => { paperFinger = id; if (last) renderPaper(last); } });
   $("pd-pause").onclick = () => paperPause(!last.paper_desk.paused);
   $("pd-close").onclick = () => paperCloseAll();
@@ -1057,6 +1071,8 @@ function renderPaper(s) {
   const p = s.paper_desk;
   if (!p || !p.fingers) return;
   if (!$("pd")) buildPaper();
+  PlanViews.render(s);
+  if (PlanViews.current() !== "desk") return;
   const fingers = paperPreview ? PaperHands.sample() : p.fingers;
   if (!paperFinger) paperFinger = (fingers.find(f => f.pos) || fingers.find(f => f.watch) || fingers.find(f => f.note !== "off") || fingers[0]).id;
   const f = fingers.find(x => x.id === paperFinger), pos = f.pos, seen = pos ? null : f.watch, stocks = s.stocks || [], stale = stocks.filter(x => !x.fresh).length;

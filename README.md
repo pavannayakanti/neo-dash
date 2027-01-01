@@ -71,6 +71,16 @@ A test on past prices only; the desk never trades it. At each month end it holds
 daily value (AMFI, via the free mirror mfapi.in) back to 2006, checked against Kotak's prices and kept in
 `data/index_history.json`. Run `python index_timing.py` to see the result without starting the app.
 
+**My plan** (`plan.py`, first view on the Paper trades tab)
+Records a first amount and a monthly one, split between NIFTYBEES and savings, and shows when it could pay Rs 25,000 a
+month. It's a record only: it can't place orders or move money. Savings are assumed to earn 5% a year. Kept in
+`data/plan.json`; back that file up, because it's the only copy.
+
+**Rs 1,000-a-day test** (`daily_goal.py`)
+Follows the desk's intraday paper trades at twice the size on a pretend Rs 1 lakh. The pass mark is fixed in the file:
+after 60 full market days, a profit after charges, more than holding NIFTYBEES, and never more than 5% below its highest
+point. A full day needs live prices for 90% of 9:15-15:30. Kept in `data/daily_goal.json`.
+
 **Previous-day data** (every morning before 09:15)
 Download yesterday's CM and F&O **UDiFF** bhavcopies from nseindia.com → All Reports, then run:
 ```bash

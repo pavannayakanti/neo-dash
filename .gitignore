@@ -19,6 +19,10 @@ data/index_history.json
 
 # written by the app while it runs
 data/paper_desk.json
+data/plan.json
+data/plan_mock.json
+data/daily_goal.json
+data/daily_goal_mock.json
 data/scanner_state.json
 data/buy_checks.json
 data/live_safety.json
