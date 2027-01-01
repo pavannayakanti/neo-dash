@@ -9,13 +9,15 @@
  *   { id:'L2', rule:'Dip to VWAP', pos:{ sym:'SBIN', entry:812.4, last:818.1, stop:806.7, target:823.8, net:21.4, path:[812.4,813.0,...] } }
  * short is the rule's name in a word or two, drawn along the bottom of the card.
  * net is rupees after charges and sets the colour. path is recent prices, oldest first.
+ * watch (optional, used only when pos is null) is a buy the finger was stopped from making, in the same shape as
+ * pos. It is drawn grey and dashed with "not bought", so it can't be mistaken for a trade.
  * note is the short text on an empty card: 'waiting', 'stale', 'paused', 'done today'.
  */
 (function (root) {
   const NS = 'http://www.w3.org/2000/svg', ZERO = 195;
   const CSS = `
 .ph{--ph-ink:#f6efdf;--ph-dim:#a9c2c4;--ph-up:#62d6a8;--ph-dn:#ff8570;--ph-hot:#ffd25e;--ph-metal:#c9d3d2;--ph-shade:#8fa3a4;--ph-dark:#0b2830;--ph-stage:#0f323c;--ph-line:#2a5560;
- background:var(--ph-stage);border-block:1px solid var(--ph-line);padding:8px 16px;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:0 24px}
+ background:var(--ph-stage);border-block:1px solid var(--ph-line);padding:8px max(16px,calc((100% - 1248px)/2));display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:0 24px}
 .ph svg{display:block;width:100%;max-width:620px;margin:auto}.ph text{font-family:Inter,"Segoe UI",system-ui,sans-serif}
 .ph .ph-card{cursor:pointer}.ph .ph-card:focus{outline:none}.ph .ph-card:focus-visible rect:first-child{stroke:var(--ph-hot);stroke-width:4}
 .ph .move{transition:transform .3s}@media(prefers-reduced-motion:reduce){.ph .move{transition:none}}`;
@@ -46,6 +48,7 @@
     f.limb = limb('var(--ph-shade)', 11);
     f.shine = limb('var(--ph-metal)', 5);
     el('circle', { cx: b, cy: 82, r: 7, fill: 'var(--ph-dark)' }, svg);
+    f.id = el('text', { x: b, y: 73, 'text-anchor': 'middle', 'font-size': 11, 'font-weight': 700, fill: 'var(--ph-dark)' }, svg);
     f.knuckle = el('circle', { cx: f.kx, cy: 106, r: 4.5 }, svg);
     f.tip = el('circle', { cx: x, r: 5, fill: 'var(--ph-ink)' }, svg);
     f.card = el('g', { class: 'ph-card', role: 'button', tabindex: 0 }, svg);
@@ -84,24 +87,28 @@
       parts.forEach((f, i) => {
         const d = data[i];
         if (!d) return;
-        const p = d.pos, r = p ? progress(p) : 0, y = ZERO - (r > 0 ? 48 : 52) * r, tip = p ? 128 - 6 * r : 118;
-        const col = !p ? 'var(--ph-line)' : p.net < 0 ? 'var(--ph-dn)' : 'var(--ph-up)', on = d.id === picked, name = p ? p.sym : d.id;
+        const ghost = !d.pos && !!d.watch, p = d.pos || d.watch, r = p ? progress(p) : 0, y = ZERO - (r > 0 ? 48 : 52) * r, tip = p ? 128 - 6 * r : 118;
+        const col = ghost ? 'var(--ph-shade)' : !p ? 'var(--ph-line)' : p.net < 0 ? 'var(--ph-dn)' : 'var(--ph-up)', on = d.id === picked, name = p ? p.sym : d.id;
         f.limb.setAttribute('d', `M${f.b} 82L${f.kx} 106L${f.x} ${tip}`);
         f.shine.setAttribute('d', `M${f.b - 2} 82L${f.kx - 2} 105L${f.x - 2} ${tip}`);
         f.knuckle.setAttribute('fill', p ? col : 'var(--ph-dark)');
         f.tip.setAttribute('cy', tip);
         f.string.setAttribute('y1', tip); f.string.setAttribute('y2', y - 3); f.string.setAttribute('stroke', col);
         f.move.style.transform = `translateY(${y}px)`;
-        f.move.style.opacity = p ? 1 : .7;
+        f.id.textContent = d.id;
+        f.move.style.opacity = ghost ? .85 : p ? 1 : .7;
+        f.box.setAttribute('stroke-dasharray', ghost ? '5 4' : 'none'); f.string.setAttribute('stroke-dasharray', ghost ? '4 4' : 'none');
+        f.name.setAttribute('fill', ghost ? 'var(--ph-dim)' : 'var(--ph-ink)');
         f.box.setAttribute('stroke', on ? 'var(--ph-hot)' : col); f.box.setAttribute('stroke-width', on ? 3 : 1.5);
         f.name.textContent = name; f.name.setAttribute('font-size', Math.min(13.5, 90 / name.length));
         f.value.textContent = p ? pct((p.last / p.entry - 1) * 100) : d.note || 'waiting';
-        f.value.setAttribute('fill', p ? col : 'var(--ph-dim)');
-        f.short.textContent = d.short || ''; f.short.setAttribute('font-size', Math.min(12, 116 / (d.short || ' ').length));
+        f.value.setAttribute('fill', p && !ghost ? col : 'var(--ph-dim)');
+        const foot = ghost ? 'not bought' : d.short || ' ';
+        f.short.textContent = foot; f.short.setAttribute('font-size', Math.min(12, 116 / foot.length)); f.short.setAttribute('fill', ghost ? 'var(--ph-dim)' : 'var(--ph-hot)');
         const h = p ? [...(p.path || []).slice(-30), p.last] : [], lo = Math.min(...h), hi = Math.max(...h);
         f.spark.setAttribute('stroke', col);
         f.spark.setAttribute('points', h.map((q, j) => `${f.x - 28 + 56 * j / Math.max(1, h.length - 1)},${50 - 22 * (q - lo) / (hi - lo || 1)}`).join(' '));
-        f.card.setAttribute('aria-label', p ? `${d.id} ${d.short || d.rule} holds ${p.sym}, ${pct((p.last / p.entry - 1) * 100)}` : `${d.id}, ${d.rule}, ${d.note || 'waiting'}`);
+        f.card.setAttribute('aria-label', ghost ? `${d.id} ${d.short || d.rule} picked ${p.sym} but did not buy it` : p ? `${d.id} ${d.short || d.rule} holds ${p.sym}, ${pct((p.last / p.entry - 1) * 100)}` : `${d.id}, ${d.rule}, ${d.note || 'waiting'}`);
       });
     }
     function select(id) { picked = id; draw(); }

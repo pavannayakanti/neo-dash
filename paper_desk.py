@@ -724,6 +724,27 @@ class PaperDesk:
                     self._close(trade, quote, "MANUAL-CLOSE")
         return self.summary()
 
+    def _watched(self, finger):
+        """The newest buy this rule was stopped from making: one still being followed, or else one from today."""
+        today = clock.now().date().isoformat()
+        rows = [t for t in self.skipped if t["finger"] == finger and (t["status"] == "OPEN" or t["opened"][:10] == today)]
+        if not rows:
+            return None
+        t = next((t for t in reversed(rows) if t["status"] == "OPEN"), rows[-1])
+        done = t["status"] == "CLOSED"
+        last = t["exit_price"] if done else self.prices.get(t["symbol"], {}).get("price", t["entry_price"])
+        net = t.get("net")
+        if not done:
+            exit_price = self.prices.get(t["symbol"], {}).get("bid", last) * (1 - self.slippage)
+            kind = "intraday" if t["product"] == "MIS" else "delivery"
+            fee = self.costs.leg("cash", t["product"], "S", exit_price * t["qty"], kind)["total"]
+            net = round((exit_price - t["entry_price"]) * t["qty"] - t["entry_fees"] - fee, 2)
+        start, end = t["opened"][:16], (t.get("closed") or "9999")[:16]
+        path = [b["close"] for b in self.bars.get(t["symbol"], []) if start <= str(b["time"])[:16] <= end][-60:]
+        return {"sym": t["symbol"], "qty": t["qty"], "opened": t["opened"], "entry": t["entry_price"], "last": last,
+                "stop": t["stop"], "target": t["target"], "net": net, "path": [t["entry_price"]] + path,
+                "done": done, "reason": t["reason"]}
+
     def finger_views(self):
         """The ten fingers in the shape static/paper-hands.js draws, newest open trade first."""
         views = []
@@ -757,7 +778,8 @@ class PaperDesk:
                 note = "off"
             if hold and note == "waiting":
                 note = "held back"
-            views.append({"id": finger, "rule": rule, "short": smart.SHORT[finger], "hold": hold and hold[1], "note": note, "pos": pos,
+            views.append({"id": finger, "rule": rule, "short": smart.SHORT[finger], "hold": hold and hold[1],
+                          "watch": None if pos else self._watched(finger), "note": note, "pos": pos,
                           "also": [t["symbol"] for t in held[:-1]]})
         return views
 

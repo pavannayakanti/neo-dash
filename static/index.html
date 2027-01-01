@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Market Flow</title>
 <script src="/static/d3.min.js"></script>
-<script src="/static/paper-hands.js"></script>
+<script src="/static/paper-hands.js?v=2"></script>
 <style>
   :root {
     --bg: #04070c; --panel: #0a1018; --grid: #13202c; --text: #cfe3ee; --dim: #5d7686;
@@ -1058,8 +1058,8 @@ function renderPaper(s) {
   if (!p || !p.fingers) return;
   if (!$("pd")) buildPaper();
   const fingers = paperPreview ? PaperHands.sample() : p.fingers;
-  if (!paperFinger) paperFinger = (fingers.find(f => f.pos) || fingers.find(f => f.note !== "off") || fingers[0]).id;
-  const f = fingers.find(x => x.id === paperFinger), pos = f.pos, stocks = s.stocks || [], stale = stocks.filter(x => !x.fresh).length;
+  if (!paperFinger) paperFinger = (fingers.find(f => f.pos) || fingers.find(f => f.watch) || fingers.find(f => f.note !== "off") || fingers[0]).id;
+  const f = fingers.find(x => x.id === paperFinger), pos = f.pos, seen = pos ? null : f.watch, stocks = s.stocks || [], stale = stocks.filter(x => !x.fresh).length;
   const put = (id, html) => { if ($(id)._html !== html) $(id).innerHTML = $(id)._html = html; };
 
   $("pd-warn").textContent = [
@@ -1075,10 +1075,11 @@ function renderPaper(s) {
   if (document.activeElement !== $("pd-filter")) $("pd-filter").checked = p.filter_enabled;
 
   paperHands.update(fingers); paperHands.select(paperFinger);
-  $("pd-ct").textContent = pos ? `${f.id} ${f.short || ""} holds ${pos.qty ? pos.qty + " " : ""}${pos.sym}` : `${f.id} has no open trade`;
-  $("pd-cs").textContent = pos ? `Bought at ${pdPlain(pos.entry)}, now ${pdPlain(pos.last)}. ${pdRs(pos.net)} after charges.${f.also?.length ? ` It also holds ${f.also.join(", ")}.` : ""}${pos.results ? ` Results are due on ${pdDay(pos.results)}, so the price may jump.` : ""}` : f.note === "off" ? "Switched off." : "Waiting for its rule to trigger.";
-  $("pd-chart").style.display = pos ? "" : "none";
-  if (pos) pdLine("pd-chart", [...pos.path, pos.last], [[pos.target, "Target", "var(--good)"], [pos.entry, "Bought", "var(--soft)"], [pos.stop, "Stop", "var(--bad)"]], "var(--ink)", "Bought", "Now");
+  $("pd-ct").textContent = pos ? `${f.id} ${f.short || ""} holds ${pos.qty ? pos.qty + " " : ""}${pos.sym}` : seen ? `${f.id} ${f.short || ""} picked ${seen.sym} but didn't buy it` : `${f.id} has no open trade`;
+  $("pd-cs").textContent = pos ? `Bought at ${pdPlain(pos.entry)}, now ${pdPlain(pos.last)}. ${pdRs(pos.net)} after charges.${f.also?.length ? ` It also holds ${f.also.join(", ")}.` : ""}${pos.results ? ` Results are due on ${pdDay(pos.results)}, so the price may jump.` : ""}` : seen ? `If it had bought ${seen.qty} at ${pdPlain(seen.entry)}, it would ${seen.done ? "have sold at" : "now be at"} ${pdPlain(seen.last)}: ${pdRs(seen.net)} after charges. No money was used.` : f.note === "off" ? "Switched off." : "Waiting for its rule to trigger.";
+  const shown = pos || seen;
+  $("pd-chart").style.display = shown ? "" : "none";
+  if (shown) pdLine("pd-chart", [...shown.path, shown.last], [[shown.target, "Target", "var(--good)"], [shown.entry, pos ? "Bought" : "Picked", "var(--soft)"], [shown.stop, "Stop", "var(--bad)"]], pos ? "var(--ink)" : "var(--soft)", pos ? "Bought" : "Picked", seen?.done ? "Would have sold" : "Now");
   const A = Object.fromEntries((p.smart?.algos || []).map(a => [a.id, a])), M = p.smart?.mood;
   if (M) {
     const allowed = p.fingers.filter(x => !x.hold), off = !A.mood.on, any = M.total > 0;
@@ -1102,6 +1103,7 @@ function renderPaper(s) {
     why.push(["trail", pos.moves ? `Moved up ${pos.moves === 1 ? "once" : pos.moves + " times"}, from ${pdPlain(pos.first_stop)} to ${pdPlain(pos.stop)}. Costs are covered if it's hit at that price.` : `Not moved yet. It starts when the price reaches ${pdPlain(pos.entry + risk)}.`]);
   }
   if (f.hold && !pos) { why = [["rule", f.rule + "."], ["hold", `Can't buy now: ${f.hold}.`]]; label.hold = /^market/.test(f.hold) ? "Market mood" : /switched off/.test(f.hold) ? "Intraday" : "Rule bench"; }
+  if (seen) { label.seen = "Not bought"; why = [["rule", f.rule + "."], ["seen", `${seen.reason.charAt(0).toUpperCase() + seen.reason.slice(1)}.`], ...why.filter(([k]) => k === "hold")]; }
   put("pd-why", why.map(([k, t]) => `<li><b>${pdEsc(label[k] || k)}</b><div>${pdEsc(t)}</div></li>`).join(""));
 
   const hist = p.balance_history || [];

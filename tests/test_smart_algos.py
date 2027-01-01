@@ -89,6 +89,25 @@ class DeskTests(unittest.TestCase):
         self.signal()
         self.assertEqual(len(self.desk.trades), 1)
 
+    def test_card_shows_the_stock_it_was_stopped_from_buying(self):
+        self.assertIsNone(self.desk.finger_views()[0]["watch"])
+        self.market(5)
+        self.signal()
+        cash, view = self.desk.cash, self.desk.finger_views()[0]
+        self.assertEqual((view["pos"], view["watch"]["sym"], view["watch"]["done"]), (None, "S0", False))
+        self.assertIn("market falling", view["watch"]["reason"])
+        open_net = view["watch"]["net"]
+        self.desk._close_skipped(self.desk.skipped[0], self.desk.prices["S0"], "15:00-EXIT")
+        after = self.desk.finger_views()[0]["watch"]
+        self.assertTrue(after["done"])
+        self.assertAlmostEqual(after["net"], open_net, delta=.02)
+        self.assertEqual(self.desk.cash, cash)
+        self.desk.skipped[0]["opened"] = "2026-12-28T10:00:00+05:30"      # a finished one from another day is not shown
+        self.assertIsNone(self.desk.finger_views()[0]["watch"])
+        self.desk.set_algo("mood", False)
+        self.signal()
+        self.assertIsNone(self.desk.finger_views()[0]["watch"])           # a real trade takes its place
+
     def test_trade_records_the_algorithms_used(self):
         self.market(28)
         self.signal()

@@ -385,6 +385,17 @@ async def lifespan(_app):
 
 
 app = FastAPI(lifespan=lifespan)
+
+
+@app.middleware("http")
+async def always_check_for_updates(request: Request, call_next):
+    """Browsers may keep a copy of the page and scripts, but must ask whether it's still current."""
+    response = await call_next(request)
+    if request.url.path == "/" or request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
 app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
 
 
